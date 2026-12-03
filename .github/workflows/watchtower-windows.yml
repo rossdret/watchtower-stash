@@ -1,0 +1,49 @@
+name: WatchTower Windows build
+
+on:
+  push:
+    branches: [watchtower/v0.31.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061
+        with:
+          package_json_file: ui/v2.5/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: ui/v2.5/pnpm-lock.yaml
+      - name: Install locked UI dependencies
+        working-directory: ui/v2.5
+        run: pnpm install --frozen-lockfile
+      - name: Generate GraphQL and build Stash Web
+        run: make generate ui
+      - name: Build the Windows engine
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          mkdir -p dist
+          make build-cc-windows
+          cd dist
+          sha256sum stash-win.exe > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: watchtower-stash-windows
+          if-no-files-found: error
+          path: |
+            dist/stash-win.exe
+            dist/SHA256SUMS
