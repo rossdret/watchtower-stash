@@ -5,6 +5,7 @@ import * as GQL from "src/core/generated-graphql";
 import NavUtils from "src/utils/navigation";
 import TextUtils from "src/utils/text";
 import { GridCard } from "../Shared/GridCard/GridCard";
+import { EntityName } from "../Shared/DetailsPage/DetailTitle";
 import { CountryFlag } from "../Shared/CountryFlag";
 import { HoverPopover } from "../Shared/HoverPopover";
 import { Icon } from "../Shared/Icon";
@@ -337,12 +338,11 @@ const PerformerCardTitle: React.FC<IPerformerCardProps> = PatchComponent(
   ({ performer }) => {
     return (
       <div>
-        <span className="performer-name">{performer.name}</span>
-        {performer.disambiguation && (
-          <span className="performer-disambiguation">
-            {` (${performer.disambiguation})`}
-          </span>
-        )}
+        <EntityName
+          name={performer.name}
+          disambiguation={performer.disambiguation}
+          classNamePrefix="performer"
+        />
       </div>
     );
   }
