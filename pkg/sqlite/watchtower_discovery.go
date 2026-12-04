@@ -8,9 +8,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
+	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/stashapp/stash/pkg/models"
 	"github.com/stashapp/stash/pkg/watchtowercredits"
 )
 
@@ -78,7 +81,9 @@ func (r *discoveryReaders) begin(ctx context.Context, connector discoveryConnect
 		r.db = sqlx.NewDb(sql.OpenDB(connector), sqlite3Driver)
 		r.db.SetMaxOpenConns(4)
 		r.db.SetMaxIdleConns(4)
-		r.db.SetConnMaxIdleTime(dbConnTimeout)
+		// Keep an already validated directory across ordinary gaps between
+		// browsing. Each checkout still checks both publication and data_version.
+		r.db.SetConnMaxIdleTime(5 * time.Minute)
 		r.base, r.side = base, side
 	}
 	return r.db.BeginTxx(ctx, nil)
@@ -127,6 +132,11 @@ CREATE TEMP VIEW wt_members AS
   SELECT m.*,k.source,k.foreign_id,k.created_at FROM wt.directory_members m JOIN wt.directory_keys k ON k.id=m.id
     WHERE m.token=(SELECT token FROM wt_state);
 CREATE TEMP TABLE wt_visible(id INTEGER PRIMARY KEY,member INTEGER NOT NULL UNIQUE);
+CREATE TEMP TABLE wt_names(id INTEGER NOT NULL UNIQUE, name TEXT, gender TEXT);
+CREATE INDEX wt_names_name ON wt_names(name COLLATE NATURAL_CI);
+CREATE INDEX wt_names_gender ON wt_names(gender,name COLLATE NATURAL_CI);
+CREATE TEMP TABLE wt_aliases(performer_id INTEGER NOT NULL,alias TEXT NOT NULL,
+  PRIMARY KEY(performer_id,alias)) WITHOUT ROWID;
 CREATE TEMP VIEW performers AS SELECT * FROM main.performers UNION ALL
   SELECT v.id,name,disambiguation,gender,birthdate,birthdate_precision,NULL,country,NULL,NULL,NULL,NULL,NULL,NULL,
          0,created_at,changed_at,NULL,NULL,NULL,NULL,NULL,NULL,1,NULL,NULL,NULL,NULL,NULL,NULL,NULL
@@ -182,9 +192,30 @@ func prepareDiscoverySnapshot(ctx context.Context, tx *sqlx.Tx, scope string) er
 	const visible = `DELETE FROM wt_visible;
 		INSERT INTO wt_visible SELECT -id,id FROM wt_members m
 			WHERE NOT EXISTS (SELECT 1 FROM wt_native_claims c WHERE c.claim=m.source||':'||m.foreign_id);
+		DELETE FROM wt_names;
+		INSERT INTO wt_names SELECT id,name,gender FROM main.performers
+			UNION ALL SELECT v.id,m.name,m.gender FROM wt_visible v JOIN wt_members m ON m.id=v.member;
+		DELETE FROM wt_aliases;
+		INSERT INTO wt_aliases SELECT performer_id,alias FROM main.performer_aliases
+			UNION ALL SELECT -a.id,a.alias FROM wt.directory_aliases a
+				JOIN wt_visible v ON v.member=a.id WHERE a.token=(SELECT token FROM wt_state);
 		PRAGMA query_only=ON;`
 	_, err := tx.ExecContext(ctx, visible)
 	return err
+}
+
+// The ordinary builder still owns search syntax, gender semantics, ordering
+// and pagination. This narrow table is valid only when they use its columns.
+func discoveryNameQuery(filter *models.PerformerFilterType, find *models.FindFilterType) bool {
+	if find.GetSort("name") != "name" {
+		return false
+	}
+	other := *filter
+	other.Gender = nil
+	if len(other.CustomFields) == 0 {
+		other.CustomFields = nil
+	}
+	return reflect.ValueOf(other).IsZero()
 }
 
 const nativeDiscoveryCandidates = `WITH candidates(performer_id,claim) AS MATERIALIZED (
