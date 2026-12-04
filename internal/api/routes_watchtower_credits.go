@@ -26,6 +26,11 @@ const maxCreditChunkBody = 2 << 20
 
 var creditScope = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func watchtowerAPIKeyMatches(r *http.Request, expected string) bool {
+	keys := r.Header.Values(session.ApiKeyHeader)
+	return expected != "" && len(keys) == 1 && subtle.ConstantTimeCompare([]byte(keys[0]), []byte(expected)) == 1
+}
+
 // This route is a server-to-server integration. A Stash browser session or
 // a key in the URL cannot authorize it. Successful requests still pass through
 // the normal Stash authentication and external-access checks.
@@ -37,9 +42,7 @@ func watchtowerCreditsAccess(apiKey func() string) func(http.Handler) http.Handl
 			case watchtowerCreditsEndpoint, watchtowerMovieCreditsEndpoint, watchtowerCreditsUploadEndpoint, watchtowerMovieCreditsUploadEndpoint:
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("X-WatchTower-Credits", "1")
-				keys := r.Header.Values(session.ApiKeyHeader)
-				expected := apiKey()
-				if expected == "" || len(keys) != 1 || subtle.ConstantTimeCompare([]byte(keys[0]), []byte(expected)) != 1 {
+				if !watchtowerAPIKeyMatches(r, apiKey()) {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}

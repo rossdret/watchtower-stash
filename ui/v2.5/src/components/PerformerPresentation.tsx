@@ -44,7 +44,7 @@ export function PerformerResults({
               <span>
                 <EntityName {...item} classNamePrefix="performer" />
               </span>
-              {item.scene_count != null && (
+              {item.id.startsWith("-") ? <small>Discovery</small> : item.scene_count != null && (
                 <small>{sceneCount(item.scene_count)}</small>
               )}
             </span>

@@ -203,36 +203,44 @@ func validCoverage(counts Coverage) bool {
 }
 
 func (s Store) open(write bool) (*sql.DB, error) {
+	dsn, err := s.fileURI(write)
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite3", dsn)
+}
+
+func (s Store) fileURI(write bool) (string, error) {
 	if !filepath.IsAbs(s.DatabasePath) {
-		return nil, errors.New("Stash database path is not absolute")
+		return "", errors.New("Stash database path is not absolute")
 	}
 	base, err := os.Stat(s.DatabasePath)
 	if err != nil || !base.Mode().IsRegular() {
-		return nil, errors.New("Stash database unavailable")
+		return "", errors.New("Stash database unavailable")
 	}
 	path := s.DatabasePath + ".watchtower-credits.sqlite"
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		if !write {
-			return nil, ErrNotFound
+			return "", ErrNotFound
 		}
 		// Start with owner-only file permissions where supported. SQLite opens
 		// the existing file in rw mode, so a missing file cannot reappear on a read.
 		f, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if createErr == nil {
 			if err := f.Close(); err != nil {
-				return nil, err
+				return "", err
 			}
 		} else if !os.IsExist(createErr) {
-			return nil, createErr
+			return "", createErr
 		}
 		info, err = os.Lstat(path)
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if !info.Mode().IsRegular() || os.SameFile(info, base) {
-		return nil, errors.New("invalid performer credits sidecar")
+		return "", errors.New("invalid performer credits sidecar")
 	}
 	p := filepath.ToSlash(path)
 	if len(p) > 1 && p[1] == ':' {
@@ -245,7 +253,7 @@ func (s Store) open(write bool) (*sql.DB, error) {
 		q.Set("_synchronous", "FULL")
 	}
 	u := url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}
-	return sql.Open("sqlite3", u.String())
+	return u.String(), nil
 }
 
 // The application ID prevents an unrelated SQLite file at the sidecar path

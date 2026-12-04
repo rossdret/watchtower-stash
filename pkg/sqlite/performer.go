@@ -409,6 +409,10 @@ func (qb *PerformerStore) Destroy(ctx context.Context, id int) error {
 
 // returns nil, nil if not found
 func (qb *PerformerStore) Find(ctx context.Context, id int) (*models.Performer, error) {
+	id, err := discoveryCanonicalID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	ret, err := qb.find(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -417,6 +421,24 @@ func (qb *PerformerStore) Find(ctx context.Context, id int) (*models.Performer, 
 }
 
 func (qb *PerformerStore) FindMany(ctx context.Context, ids []int) ([]*models.Performer, error) {
+	active, _ := ctx.Value(discoveryKey{}).(bool)
+	if active {
+		canonical := make([]int, 0, len(ids))
+		for _, id := range ids {
+			owner, err := discoveryCanonicalID(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Contains(canonical, owner) {
+				canonical = append(canonical, owner)
+			}
+		}
+		ids = canonical
+	}
+	return qb.findMany(ctx, ids)
+}
+
+func (qb *PerformerStore) findMany(ctx context.Context, ids []int) ([]*models.Performer, error) {
 	tableMgr := performerTableMgr
 	ret := make([]*models.Performer, len(ids))
 
@@ -663,7 +685,7 @@ func (qb *PerformerStore) Query(ctx context.Context, performerFilter *models.Per
 		return nil, 0, err
 	}
 
-	performers, err := qb.FindMany(ctx, idsResult)
+	performers, err := qb.findMany(ctx, idsResult)
 	if err != nil {
 		return nil, 0, err
 	}
