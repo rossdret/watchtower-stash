@@ -237,6 +237,8 @@ func Initialize() (*Server, error) {
 	r.HandleFunc(watchtowerCreditsUploadEndpoint, credits)
 	r.HandleFunc(watchtowerMovieCreditsUploadEndpoint, credits)
 	r.HandleFunc(watchtowerDiscoveryEndpoint, watchtowerDiscoveryHandler(cfg.GetAPIKey, mgr.Database.DatabasePath))
+	r.HandleFunc("/watchtower/work-type", watchtowerWorkTypeHandler(cfg.GetAPIKey, mgr.Database, false))
+	r.HandleFunc("/watchtower/work-type/inventory", watchtowerWorkTypeHandler(cfg.GetAPIKey, mgr.Database, true))
 	for _, kind := range []string{"scenes", "movies"} {
 		r.HandleFunc(workWallsEndpoint+kind, watchtowerWorkWallHandler(kind, false, cfg.GetAPIKey, mgr.Database.DatabasePath))
 		r.HandleFunc(workWallsEndpoint+kind+"/page", watchtowerWorkWallHandler(kind, true, cfg.GetAPIKey, mgr.Database.DatabasePath))

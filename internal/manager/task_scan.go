@@ -360,6 +360,12 @@ func (j *ScanJob) handleFile(ctx context.Context, f file.ScannedFile, progress *
 		}
 	}
 
+	if videoFile, ok := r.File.(*models.VideoFile); ok && r.HandlersSkipped {
+		if err := GetInstance().Database.ReconcileUnchangedVideo(ctx, int(videoFile.ID)); err != nil {
+			return fmt.Errorf("reconciling video work type: %w", err)
+		}
+	}
+
 	// clean captions - scene handler handles this as well, but
 	// unchanged files aren't processed by the scene handler
 	if r.IsUnchanged() {
@@ -693,6 +699,7 @@ func getScanHandlers(options ScanMetadataInput, taskQueue *job.TaskQueue, progre
 			Handler: &scene.ScanHandler{
 				CreatorUpdater:       r.Scene,
 				GalleryFinderUpdater: r.Gallery,
+				ReconcileWorkType:    mgr.Database.ReconcileScannedScene,
 				CaptionUpdater:       r.File,
 				PluginCache:          pluginCache,
 				ScanGenerator: &sceneGenerators{
