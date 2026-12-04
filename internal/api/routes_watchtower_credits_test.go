@@ -14,8 +14,8 @@ import (
 )
 
 func TestWatchtowerCreditAccess(t *testing.T) {
-	for _, endpoint := range []string{watchtowerCreditsEndpoint, watchtowerMovieCreditsEndpoint} {
-		for _, method := range []string{http.MethodGet, http.MethodPut} {
+	for _, endpoint := range []string{watchtowerCreditsEndpoint, watchtowerMovieCreditsEndpoint, watchtowerCreditsUploadEndpoint, watchtowerMovieCreditsUploadEndpoint} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch} {
 			for _, test := range []struct {
 				name       string
 				configured string
@@ -45,11 +45,116 @@ func TestWatchtowerCreditAccess(t *testing.T) {
 					if out.Code != test.want || out.Header().Get("Cache-Control") != "no-store" || out.Header().Get("X-WatchTower-Credits") != "1" {
 						t.Fatalf("unexpected response: status %d, headers %v", out.Code, out.Header())
 					}
+					if (out.Header().Get("X-WatchTower-Credit-Chunks") == "1") != (test.want == http.StatusNoContent) {
+						t.Fatal("only authenticated credit requests should advertise the upload protocol")
+					}
 					if out.Body.Len() != 0 {
 						t.Fatal("authorization response echoed inputs")
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestWatchtowerCreditUploadHTTP(t *testing.T) {
+	for _, kind := range []string{"scenes", "movies"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "library.sqlite")
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			handler := watchtowerCreditsAccess(func() string { return "fixture" })(watchtowerCreditsHandler(func() string { return path }))
+			endpoint := "/watchtower/performer-" + kind
+			scope := strings.Repeat("a", 64)
+			revision := strings.Repeat("b", 64)
+			call := func(method, location, body string, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				req := httptest.NewRequest(method, endpoint+location, strings.NewReader(body))
+				req.Header.Set(session.ApiKeyHeader, "fixture")
+				req.Header.Set("Content-Type", "application/json")
+				out := httptest.NewRecorder()
+				handler.ServeHTTP(out, req)
+				if out.Code != want || out.Header().Get("X-WatchTower-Credit-Chunks") != "1" {
+					t.Fatalf("%s %s: got %d, expected %d", method, location, out.Code, want)
+				}
+				return out
+			}
+			readReceipt := func(out *httptest.ResponseRecorder, offset int, complete bool) watchtowercredits.UploadReceipt {
+				t.Helper()
+				var receipt watchtowercredits.UploadReceipt
+				if err := json.NewDecoder(out.Body).Decode(&receipt); err != nil || receipt.Revision != revision ||
+					receipt.NextOffset != offset || receipt.Complete != complete {
+					t.Fatalf("unexpected upload receipt: %+v, %v", receipt, err)
+				}
+				return receipt
+			}
+			const upload = "/upload"
+			call(http.MethodHead, upload, "", http.StatusNoContent)
+			call(http.MethodGet, upload, "", http.StatusMethodNotAllowed)
+			call(http.MethodPost, upload+"?scope="+scope, "{}", http.StatusUnprocessableEntity)
+			if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
+				t.Fatalf("capability probe created storage: %v, %v", files, err)
+			}
+			refFields := `"scope":"` + scope + `","revision":"` + revision + `"`
+			manifest := `{` + refFields + `,"expected_revision":"","total":1,"coverage":{"discovery_status":"ready","` + kind + `":{"in_library":0,"total":1}}}`
+			call(http.MethodPost, upload, strings.Replace(manifest, `,"total":1`, "", 1), http.StatusUnprocessableEntity)
+			call(http.MethodPost, upload, strings.Replace(manifest, `,"expected_revision":""`, "", 1), http.StatusUnprocessableEntity)
+			receipt := readReceipt(call(http.MethodPost, upload, manifest, http.StatusOK), 0, false)
+			if !creditScope.MatchString(receipt.UploadID) {
+				t.Fatal("missing upload ID")
+			}
+			refFields += `,"upload_id":"` + receipt.UploadID + `"`
+			ref := `{` + refFields + `}`
+			scene := `{"id":"1","title":"Example","source_status":"missing","in_library":false}`
+			movie := `{"movie_id":"movie:` + strings.Repeat("d", 64) + `","title":"Example","source_status":"missing","in_library":false}`
+			row, wrongKind := scene, "movies"
+			if kind == "movies" {
+				row, wrongKind = movie, "scenes"
+			}
+			chunk := `{` + refFields + `,"offset":0,"` + kind + `":[` + row + `]}`
+			call(http.MethodPut, upload, strings.Replace(chunk, `,"offset":0`, "", 1), http.StatusUnprocessableEntity)
+			call(http.MethodPut, upload, strings.Replace(chunk, kind, wrongKind, 1), http.StatusUnprocessableEntity)
+			call(http.MethodPut, upload, strings.Replace(chunk, row, strings.Repeat(row+",", watchtowercredits.MaxChunkRows)+row, 1), http.StatusUnprocessableEntity)
+			call(http.MethodPatch, upload, ref+" {}", http.StatusUnprocessableEntity)
+			readReceipt(call(http.MethodPut, upload, chunk, http.StatusOK), 1, false)
+			query := "?scope=" + scope + "&include_missing=true"
+			call(http.MethodGet, query, "", http.StatusNotFound)
+			resumed := readReceipt(call(http.MethodPost, upload, manifest, http.StatusOK), 1, false)
+			if resumed.UploadID != receipt.UploadID {
+				t.Fatal("resuming a staged upload should return its original ID")
+			}
+			readReceipt(call(http.MethodPatch, upload, ref, http.StatusOK), 1, true)
+			page := call(http.MethodGet, query, "", http.StatusOK)
+			if !strings.Contains(page.Body.String(), `"title":"Example"`) {
+				t.Fatal("committed credit missing from profile")
+			}
+			call(http.MethodGet, query+"&offset=2147483646", "", http.StatusOK)
+			call(http.MethodGet, query+"&offset=2147483647", "", http.StatusUnprocessableEntity)
+			readReceipt(call(http.MethodPost, upload, manifest, http.StatusOK), 1, true)
+		})
+	}
+}
+
+func TestWatchtowerCreditUploadBodyBounds(t *testing.T) {
+	handler := watchtowerCreditsHandler(func() string { return "unused.sqlite" })
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
+		for _, length := range []int64{maxCreditChunkBody + 1, -1} {
+			req := httptest.NewRequest(method, watchtowerCreditsUploadEndpoint, strings.NewReader(strings.Repeat(" ", maxCreditChunkBody)+"{}"))
+			req.ContentLength = length
+			req.Header.Set("Content-Type", "application/json")
+			out := httptest.NewRecorder()
+			handler.ServeHTTP(out, req)
+			if out.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("%s with length %d: got %d", method, length, out.Code)
+			}
+		}
+		req := httptest.NewRequest(method, watchtowerCreditsUploadEndpoint, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "text/plain")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("%s with incorrect content type: got %d", method, out.Code)
 		}
 	}
 }

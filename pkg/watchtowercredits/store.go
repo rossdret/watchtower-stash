@@ -169,13 +169,17 @@ func (m Movie) row() (creditRow, bool) {
 	if !moviePattern.MatchString(m.MovieID) || (m.Year != nil && (*m.Year < 1800 || *m.Year > 2200)) {
 		return row, false
 	}
-	switch m.SourceStatus {
+	return row, validMembership(row)
+}
+
+func validMembership(row creditRow) bool {
+	switch row.status {
 	case "local", "provider", "duplicate":
-		return row, m.InLibrary
+		return row.owned
 	case "missing":
-		return row, !m.InLibrary
+		return !row.owned
 	default:
-		return row, false
+		return false
 	}
 }
 
@@ -186,6 +190,14 @@ func validCredit(row creditRow) bool {
 	switch row.status {
 	case "local", "provider", "missing", "duplicate", "unknown":
 		return true
+	}
+	return false
+}
+
+func validCoverage(counts Coverage) bool {
+	switch counts.DiscoveryStatus {
+	case "idle", "preparing", "ready", "unavailable":
+		return validCount(counts.Scenes) && validCount(counts.Movies.Count)
 	}
 	return false
 }
@@ -312,12 +324,7 @@ func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Stor
 	scope, nextRevision, expectedRevision string, counts Coverage, items []T) error {
 	if !keyPattern.MatchString(scope) || !keyPattern.MatchString(nextRevision) ||
 		(expectedRevision != "" && !keyPattern.MatchString(expectedRevision)) ||
-		items == nil || len(items) > maxScenes || !validCount(counts.Scenes) || !validCount(counts.Movies.Count) {
-		return ErrInvalid
-	}
-	switch counts.DiscoveryStatus {
-	case "idle", "preparing", "ready", "unavailable":
-	default:
+		items == nil || len(items) > maxScenes || !validCoverage(counts) {
 		return ErrInvalid
 	}
 	coverage, err := json.Marshal(counts)
@@ -371,7 +378,11 @@ func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Stor
 	var revision string
 	var savedDigest []byte
 	scope = layout.scopePrefix + scope
-	err = tx.QueryRowContext(ctx, "SELECT revision,digest FROM publications WHERE scope=?", scope).Scan(&revision, &savedDigest)
+	activeScope, err := publicationScope(ctx, tx, scope)
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, "SELECT revision,digest FROM publications WHERE scope=?", activeScope).Scan(&revision, &savedDigest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -442,7 +453,7 @@ func (s Store) ReadMovies(ctx context.Context, scope string, includeMissing bool
 }
 
 func (s Store) read(ctx context.Context, layout layout, scope string, includeMissing bool, limit, offset int, page *pageInfo, scan func(*sql.Rows) error) error {
-	if !keyPattern.MatchString(scope) || limit < 1 || limit > 200 || offset < 0 || offset > 500000 {
+	if !keyPattern.MatchString(scope) || limit < 1 || limit > 200 || offset < 0 || offset > 2147483646 {
 		return ErrInvalid
 	}
 	db, err := s.open(false)
@@ -460,7 +471,10 @@ func (s Store) read(ctx context.Context, layout layout, scope string, includeMis
 	}
 	var coverage string
 	var owned int
-	scope = layout.scopePrefix + scope
+	scope, err = publicationScope(ctx, tx, layout.scopePrefix+scope)
+	if err != nil {
+		return err
+	}
 	err = tx.QueryRowContext(ctx, "SELECT revision,coverage,total,owned FROM publications WHERE scope=?", scope).Scan(&page.Revision, &coverage, &page.Total, &owned)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -472,11 +486,16 @@ func (s Store) read(ctx context.Context, layout layout, scope string, includeMis
 		return err
 	}
 	query := "SELECT id,title,source_status,source_label," + layout.detailColumn + ",in_library FROM " + layout.table + " WHERE scope=?"
-	if !includeMissing {
-		query += " AND in_library=1"
+	var args []any
+	if includeMissing {
+		query += " AND ordinal>=? ORDER BY ordinal LIMIT ?"
+		args = []any{scope, offset, limit}
+	} else {
+		query += " AND in_library=1 ORDER BY ordinal LIMIT ? OFFSET ?"
+		args = []any{scope, limit, offset}
 		page.Total = owned
 	}
-	rows, err := tx.QueryContext(ctx, query+" ORDER BY ordinal LIMIT ? OFFSET ?", scope, limit, offset)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -491,6 +510,6 @@ func (s Store) read(ctx context.Context, layout layout, scope string, includeMis
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	page.HasMore = offset+count < page.Total
+	page.HasMore = count < page.Total-offset
 	return nil
 }
