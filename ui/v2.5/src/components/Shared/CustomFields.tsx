@@ -11,6 +11,7 @@ import { PatchComponent } from "src/patch";
 import { TruncatedText } from "./TruncatedText";
 
 const maxFieldNameLength = 64;
+const editorialRevision = "watchtower_editorial_revision";
 
 export type CustomFieldMap = {
   [key: string]: unknown;
@@ -60,7 +61,10 @@ export const CustomFields: React.FC<ICustomFields> = PatchComponent(
   "CustomFields",
   ({ values, fullWidth }) => {
     const intl = useIntl();
-    if (Object.keys(values).length === 0) {
+    const entries = Object.entries(values).filter(
+      ([key]) => key !== editorialRevision
+    );
+    if (entries.length === 0) {
       return null;
     }
 
@@ -70,7 +74,7 @@ export const CustomFields: React.FC<ICustomFields> = PatchComponent(
         <CollapseButton
           text={intl.formatMessage({ id: "custom_fields.title" })}
         >
-          {Object.entries(values).map(([key, value]) => (
+          {entries.map(([key, value]) => (
             <CustomField key={key} field={key} value={value} />
           ))}
         </CollapseButton>
@@ -212,6 +216,7 @@ export const CustomFieldsInput: React.FC<ICustomFieldsInput> = PatchComponent(
 
     const fields = useMemo(() => {
       const valueCopy = cloneDeep(values);
+      delete valueCopy[editorialRevision];
       if (newCustomField.field !== "" && error === undefined) {
         delete valueCopy[newCustomField.field];
       }
