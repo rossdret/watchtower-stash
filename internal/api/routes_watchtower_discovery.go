@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -116,7 +115,6 @@ func watchtowerDiscoveryHandler(apiKey, databasePath func() string) http.Handler
 			w.WriteHeader(creditsStatus(err))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(receipt)
+		writeWatchtowerJSON(w, receipt)
 	}
 }

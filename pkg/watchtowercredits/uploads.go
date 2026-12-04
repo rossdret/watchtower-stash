@@ -108,7 +108,7 @@ func currentStorageScope(ctx context.Context, tx *sql.Tx, scope string) (string,
 
 // All changes and receipts share a SQLite IMMEDIATE transaction. A process
 // crash can therefore only leave a previously acknowledged prefix or its successor.
-func (s Store) writeUpload(ctx context.Context, l layout, scope string, fn func(uploadTxn) (*UploadReceipt, error)) (*UploadReceipt, error) {
+func (s Store) writeUpload(ctx context.Context, l layout, scope string, fn func(uploadTxn) (*UploadReceipt, error)) (_ *UploadReceipt, resultErr error) {
 	db, err := s.open(true)
 	if err != nil {
 		return nil, err
@@ -118,7 +118,7 @@ func (s Store) writeUpload(ctx context.Context, l layout, scope string, fn func(
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	// Under the existing rollback journal, dirty pages fit into a bounded
 	// write batch. Readers retain their snapshot until the short commit.
 	if _, err := tx.ExecContext(ctx, "PRAGMA cache_spill=OFF"); err != nil {

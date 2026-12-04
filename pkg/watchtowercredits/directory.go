@@ -114,7 +114,7 @@ func NativeDiscoveryClaim(endpoint, raw string) string {
 
 // DirectoryURI returns an existing, validated SQLite URI for a read-only ATTACH.
 // Older sidecars and enrollments awaiting their first publication use native reads.
-func (s Store) DirectoryURI(ctx context.Context, scope string) (string, error) {
+func (s Store) DirectoryURI(ctx context.Context, scope string) (_ string, resultErr error) {
 	if !keyPattern.MatchString(scope) {
 		return "", ErrInvalid
 	}
@@ -134,7 +134,7 @@ func (s Store) DirectoryURI(ctx context.Context, scope string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	if err = checkSchema(ctx, tx, false); errors.Is(err, ErrNotFound) {
 		return "", nil
 	} else if err != nil {
@@ -182,7 +182,7 @@ func discoveryDate(raw string) (string, int) {
 	return "", 0
 }
 
-func (s Store) directoryWrite(ctx context.Context, fn func(*sql.Tx) (*UploadReceipt, error)) (*UploadReceipt, error) {
+func (s Store) directoryWrite(ctx context.Context, fn func(*sql.Tx) (*UploadReceipt, error)) (_ *UploadReceipt, resultErr error) {
 	db, err := s.open(true)
 	if err != nil {
 		return nil, err
@@ -192,7 +192,7 @@ func (s Store) directoryWrite(ctx context.Context, fn func(*sql.Tx) (*UploadRece
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	if err := checkSchema(ctx, tx, true); err != nil {
 		return nil, err
 	}

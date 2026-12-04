@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/session"
 	"github.com/stashapp/stash/pkg/watchtowercredits"
 )
@@ -112,8 +113,7 @@ func watchtowerCreditsHandler(databasePath func() string) http.HandlerFunc {
 			w.WriteHeader(creditsStatus(err))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(page)
+		writeWatchtowerJSON(w, page)
 	}
 }
 
@@ -196,11 +196,12 @@ func decodeCreditsBody(w http.ResponseWriter, r *http.Request, target any, maxSi
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(target); err == nil {
 		var extra json.RawMessage
-		switch err = dec.Decode(&extra); err {
-		case nil:
+		err = dec.Decode(&extra)
+		if err == nil {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return false
-		case io.EOF:
+		}
+		if errors.Is(err, io.EOF) {
 			err = nil
 		}
 	}
@@ -285,8 +286,14 @@ func uploadWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *watc
 		w.WriteHeader(creditsStatus(err))
 		return
 	}
+	writeWatchtowerJSON(w, receipt)
+}
+
+func writeWatchtowerJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(receipt)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		logger.Warnf("Error writing WatchTower response: %v", err)
+	}
 }
 
 func creditsStatus(err error) int {

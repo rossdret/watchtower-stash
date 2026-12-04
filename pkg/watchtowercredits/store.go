@@ -202,6 +202,14 @@ func validCoverage(counts Coverage) bool {
 	return false
 }
 
+// Release the read snapshot or roll back an unfinished write. A committed
+// transaction is already closed. Preserve the operation's original error.
+func finishTransaction(tx *sql.Tx, resultErr *error) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) && *resultErr == nil {
+		*resultErr = err
+	}
+}
+
 func (s Store) open(write bool) (*sql.DB, error) {
 	dsn, err := s.fileURI(write)
 	if err != nil {
@@ -333,7 +341,7 @@ func (s Store) PublishMovies(ctx context.Context, snapshot MovieSnapshot) error 
 }
 
 func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Store, layout layout,
-	scope, nextRevision, expectedRevision string, counts Coverage, items []T) error {
+	scope, nextRevision, expectedRevision string, counts Coverage, items []T) (resultErr error) {
 	if !keyPattern.MatchString(scope) || !keyPattern.MatchString(nextRevision) ||
 		(expectedRevision != "" && !keyPattern.MatchString(expectedRevision)) ||
 		items == nil || len(items) > maxScenes || !validCoverage(counts) {
@@ -378,7 +386,7 @@ func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Stor
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	// Bulk replacement is bounded. Keep its dirty pages in memory so SQLite
 	// can serve the last published pages to readers until commit.
 	if _, err := tx.ExecContext(ctx, "PRAGMA cache_spill=OFF"); err != nil {
@@ -464,7 +472,7 @@ func (s Store) ReadMovies(ctx context.Context, scope string, includeMissing bool
 	return page, nil
 }
 
-func (s Store) read(ctx context.Context, layout layout, scope string, includeMissing bool, limit, offset int, page *pageInfo, scan func(*sql.Rows) error) error {
+func (s Store) read(ctx context.Context, layout layout, scope string, includeMissing bool, limit, offset int, page *pageInfo, scan func(*sql.Rows) error) (resultErr error) {
 	if !keyPattern.MatchString(scope) || limit < 1 || limit > 200 || offset < 0 || offset > 2147483646 {
 		return ErrInvalid
 	}
@@ -477,7 +485,7 @@ func (s Store) read(ctx context.Context, layout layout, scope string, includeMis
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	if err := checkSchema(ctx, tx, false); err != nil {
 		return err
 	}

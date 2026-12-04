@@ -49,7 +49,7 @@ func (db *Database) DiscoveryContext(ctx context.Context, scope string) (context
 		return nil, nil, err
 	}
 	if err := prepareDiscoverySnapshot(ctx, tx, scope); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback() // Report the snapshot preparation failure.
 		return nil, nil, err
 	}
 	// All parallel GraphQL resolvers use this one read snapshot. Subsequent

@@ -340,7 +340,7 @@ func TestOpenReaderAcrossCommitAndReadAfterLastWriterCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer closeTestTransaction(t, tx)
 	// Establish an actual read snapshot before flipping the active generation.
 	if physical, err := publicationScope(ctx, tx, old.Scope); err != nil || physical != old.Scope {
 		t.Fatalf("unexpected ordinary v1 publication: %s, %v", physical, err)
