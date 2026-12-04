@@ -84,9 +84,10 @@ type storeRepository struct {
 type Database struct {
 	*storeRepository
 
-	readDB  *sqlx.DB
-	writeDB *sqlx.DB
-	dbPath  string
+	readDB           *sqlx.DB
+	writeDB          *sqlx.DB
+	dbPath           string
+	discoveryReaders discoveryReaders
 
 	schemaVersion uint
 
@@ -148,6 +149,7 @@ func (db *Database) Open(dbPath string) error {
 	db.lock()
 	defer db.unlock()
 
+	db.discoveryReaders.close()
 	db.dbPath = dbPath
 
 	databaseSchemaVersion, err := db.getDatabaseSchemaVersion()
@@ -216,6 +218,7 @@ func (db *Database) Close() error {
 	db.lock()
 	defer db.unlock()
 
+	db.discoveryReaders.close()
 	if db.readDB != nil {
 		if err := db.readDB.Close(); err != nil {
 			return err

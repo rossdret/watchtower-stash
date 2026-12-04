@@ -5,6 +5,7 @@ package sqlite_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,6 +93,12 @@ func TestWatchTowerDiscoveryUsesNativePerformerQueries(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, p)
 	repo := local.Repository()
+	// Pin a scoped request while a second connection imports an exact owner.
+	// That request must keep the original negative row and the next request
+	// must immediately pick up the import on its own main snapshot.
+	prior, release, err := local.DiscoveryContext(ctx, scope)
+	require.NoError(t, err)
+	t.Cleanup(release)
 	original := models.NewPerformer()
 	original.Name = "Preserved local name"
 	original.URLs = models.NewRelatedStrings([]string{"https://www.stashdb.org/performers/" + strings.ToUpper(foreign) + "/"})
@@ -104,6 +111,14 @@ func TestWatchTowerDiscoveryUsesNativePerformerQueries(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.Equal(t, original.ID, p.ID)
+	p, err = local.Performer.Find(prior, id)
+	require.NoError(t, err)
+	require.NotNil(t, p)
+	require.Equal(t, id, p.ID)
+	release()
+	p, err = find(scope)
+	require.NoError(t, err)
+	require.Equal(t, original.ID, p.ID)
 	publish(scope, strings.Repeat("2", 64), nil)
 	p, err = find(scope)
 	require.NoError(t, err)
@@ -115,6 +130,17 @@ func TestWatchTowerDiscoveryUsesNativePerformerQueries(t *testing.T) {
 	p, err = find(scope)
 	require.NoError(t, err)
 	require.Nil(t, p)
+
+	// Reopening after a sidecar replacement cannot reuse its earlier
+	// connection-private rows, even at the same path and enrollment.
+	require.NoError(t, local.Close())
+	require.NoError(t, os.Rename(store.SidecarPath(), store.SidecarPath()+".previous"))
+	require.NoError(t, local.Open(path))
+	publish(scope, rev, []watchtowercredits.DiscoveryPerformer{{Source: "theporndb", ForeignID: "replacement", Name: "Restored catalog"}})
+	_, n = query(scope, "Restored catalog")
+	require.Equal(t, 1, n)
+	_, n = query(scope, "Known Name")
+	require.Zero(t, n)
 }
 
 func BenchmarkWatchTowerDiscoveryDirectory(b *testing.B) {

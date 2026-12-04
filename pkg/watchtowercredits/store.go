@@ -210,6 +210,10 @@ func (s Store) open(write bool) (*sql.DB, error) {
 	return sql.Open("sqlite3", dsn)
 }
 
+func (s Store) SidecarPath() string {
+	return s.DatabasePath + ".watchtower-credits.sqlite"
+}
+
 func (s Store) fileURI(write bool) (string, error) {
 	if !filepath.IsAbs(s.DatabasePath) {
 		return "", errors.New("Stash database path is not absolute")
@@ -218,7 +222,7 @@ func (s Store) fileURI(write bool) (string, error) {
 	if err != nil || !base.Mode().IsRegular() {
 		return "", errors.New("Stash database unavailable")
 	}
-	path := s.DatabasePath + ".watchtower-credits.sqlite"
+	path := s.SidecarPath()
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		if !write {
