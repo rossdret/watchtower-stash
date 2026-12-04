@@ -221,7 +221,9 @@ func Initialize() (*Server, error) {
 	r.Mount("/tag", server.getTagRoutes())
 	r.Mount("/downloads", server.getDownloadsRoutes())
 	r.Mount("/plugin", server.getPluginRoutes())
-	r.HandleFunc(watchtowerCreditsEndpoint, watchtowerCreditsHandler(mgr.Database.DatabasePath))
+	credits := watchtowerCreditsHandler(mgr.Database.DatabasePath)
+	r.HandleFunc(watchtowerCreditsEndpoint, credits)
+	r.HandleFunc(watchtowerMovieCreditsEndpoint, credits)
 
 	r.HandleFunc("/css", cssHandler(cfg))
 	r.HandleFunc("/javascript", javascriptHandler(cfg))

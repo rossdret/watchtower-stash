@@ -1,4 +1,4 @@
-// Package watchtowercredits serves the last published household scene credits
+// Package watchtowercredits serves the last published household scene and movie credits
 // for a verified performer from a local database beside the active Stash library.
 package watchtowercredits
 
@@ -21,11 +21,12 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("no published performer credits")
-	ErrConflict = errors.New("performer credits revision conflict")
-	ErrInvalid  = errors.New("invalid performer credits")
-	keyPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	idPattern   = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
+	ErrNotFound  = errors.New("no published performer credits")
+	ErrConflict  = errors.New("performer credits revision conflict")
+	ErrInvalid   = errors.New("invalid performer credits")
+	keyPattern   = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	idPattern    = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
+	moviePattern = regexp.MustCompile(`^movie:[a-f0-9]{64}$`)
 )
 
 const maxScenes = 20000
@@ -55,6 +56,38 @@ type Scene struct {
 	InLibrary    bool   `json:"in_library"`
 }
 
+type Movie struct {
+	MovieID      string `json:"movie_id"`
+	Title        string `json:"title"`
+	SourceStatus string `json:"source_status"`
+	SourceLabel  string `json:"source_label,omitempty"`
+	Year         *int   `json:"year,omitempty"`
+	InLibrary    bool   `json:"in_library"`
+}
+
+func (m *Movie) UnmarshalJSON(data []byte) error {
+	type fields Movie
+	var value struct {
+		fields
+		InLibrary *bool `json:"in_library"`
+	}
+	if err := decodeCredit(data, &value); err != nil {
+		return err
+	}
+	if value.InLibrary == nil {
+		return ErrInvalid
+	}
+	*m = Movie(value.fields)
+	m.InLibrary = *value.InLibrary
+	return nil
+}
+
+func decodeCredit(data []byte, to any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(to)
+}
+
 func (s *Scene) UnmarshalJSON(data []byte) error {
 	// A missing membership flag must never silently remove a title from the
 	// library view. Enforce the wire shape while allowing false as a real value.
@@ -63,9 +96,7 @@ func (s *Scene) UnmarshalJSON(data []byte) error {
 		fields
 		InLibrary *bool `json:"in_library"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&value); err != nil {
+	if err := decodeCredit(data, &value); err != nil {
 		return err
 	}
 	if value.InLibrary == nil {
@@ -84,12 +115,29 @@ type Snapshot struct {
 	Scenes           []Scene  `json:"scenes"`
 }
 
-type Page struct {
+type MovieSnapshot struct {
+	Scope            string   `json:"scope"`
+	Revision         string   `json:"revision"`
+	ExpectedRevision string   `json:"expected_revision"`
+	Coverage         Coverage `json:"coverage"`
+	Movies           []Movie  `json:"movies"`
+}
+
+type pageInfo struct {
 	Revision string   `json:"revision"`
 	Coverage Coverage `json:"coverage"`
-	Scenes   []Scene  `json:"scenes"`
 	Total    int      `json:"total"`
 	HasMore  bool     `json:"has_more"`
+}
+
+type Page struct {
+	pageInfo
+	Scenes []Scene `json:"scenes"`
+}
+
+type MoviePage struct {
+	pageInfo
+	Movies []Movie `json:"movies"`
 }
 
 // DatabasePath is the selected Stash database. Only the adjacent sidecar is opened.
@@ -105,35 +153,41 @@ func validText(s string, limit int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= limit && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func validate(s Snapshot) error {
-	if !keyPattern.MatchString(s.Scope) || !keyPattern.MatchString(s.Revision) ||
-		(s.ExpectedRevision != "" && !keyPattern.MatchString(s.ExpectedRevision)) ||
-		s.Scenes == nil || len(s.Scenes) > maxScenes ||
-		!validCount(s.Coverage.Scenes) || !validCount(s.Coverage.Movies.Count) {
-		return ErrInvalid
+type creditRow struct {
+	id, title, status, label string
+	dateOrYear               any
+	owned                    bool
+}
+
+func (s Scene) row() (creditRow, bool) {
+	return creditRow{s.ID, s.Title, s.SourceStatus, s.SourceLabel, s.Date, s.InLibrary},
+		idPattern.MatchString(s.ID) && validText(s.Date, 10)
+}
+
+func (m Movie) row() (creditRow, bool) {
+	row := creditRow{m.MovieID, m.Title, m.SourceStatus, m.SourceLabel, m.Year, m.InLibrary}
+	if !moviePattern.MatchString(m.MovieID) || (m.Year != nil && (*m.Year < 1800 || *m.Year > 2200)) {
+		return row, false
 	}
-	switch s.Coverage.DiscoveryStatus {
-	case "idle", "preparing", "ready", "unavailable":
+	switch m.SourceStatus {
+	case "local", "provider", "duplicate":
+		return row, m.InLibrary
+	case "missing":
+		return row, !m.InLibrary
 	default:
-		return ErrInvalid
+		return row, false
 	}
-	seen := make(map[string]struct{}, len(s.Scenes))
-	for _, item := range s.Scenes {
-		if !idPattern.MatchString(item.ID) || !validText(item.Title, 300) || strings.TrimSpace(item.Title) == "" ||
-			!validText(item.SourceLabel, 120) || !validText(item.Date, 10) {
-			return ErrInvalid
-		}
-		switch item.SourceStatus {
-		case "local", "provider", "missing", "duplicate", "unknown":
-		default:
-			return ErrInvalid
-		}
-		if _, exists := seen[item.ID]; exists {
-			return ErrInvalid
-		}
-		seen[item.ID] = struct{}{}
+}
+
+func validCredit(row creditRow) bool {
+	if !validText(row.title, 300) || strings.TrimSpace(row.title) == "" || !validText(row.label, 120) {
+		return false
 	}
-	return nil
+	switch row.status {
+	case "local", "provider", "missing", "duplicate", "unknown":
+		return true
+	}
+	return false
 }
 
 func (s Store) open(write bool) (*sql.DB, error) {
@@ -200,6 +254,23 @@ CREATE INDEX library_scenes ON scenes(scope, ordinal) WHERE in_library = 1;
 PRAGMA application_id = 0x57544352;
 PRAGMA user_version = 1;`
 
+// Keep scene publications readable by earlier forks. Only the first movie
+// publication adds movie storage, in the same transaction as its first rows.
+const movieSchema = `
+CREATE TABLE IF NOT EXISTS movies (
+  scope TEXT NOT NULL, ordinal INTEGER NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
+  source_status TEXT NOT NULL, source_label TEXT NOT NULL, year INTEGER, in_library INTEGER NOT NULL,
+  PRIMARY KEY (scope, ordinal), UNIQUE(scope, id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS library_movies ON movies(scope, ordinal) WHERE in_library = 1;`
+
+// Only these two package-defined layouts are used to construct SQL identifiers.
+// The external 64-hex scope cannot collide with a prefixed movie publication.
+type layout struct{ table, detailColumn, scopePrefix string }
+
+var sceneLayout = layout{"scenes", "date", ""}
+var movieLayout = layout{"movies", "year", "movie:"}
+
 func checkSchema(ctx context.Context, tx *sql.Tx, write bool) error {
 	var app, version int
 	if err := tx.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
@@ -230,10 +301,26 @@ func checkSchema(ctx context.Context, tx *sql.Tx, write bool) error {
 // Publish atomically replaces one complete, ordered snapshot. Competing writers
 // must present the revision they observed. Retrying an acknowledged write is safe.
 func (s Store) Publish(ctx context.Context, snapshot Snapshot) error {
-	if err := validate(snapshot); err != nil {
-		return err
+	return publish(ctx, s, sceneLayout, snapshot.Scope, snapshot.Revision, snapshot.ExpectedRevision, snapshot.Coverage, snapshot.Scenes)
+}
+
+func (s Store) PublishMovies(ctx context.Context, snapshot MovieSnapshot) error {
+	return publish(ctx, s, movieLayout, snapshot.Scope, snapshot.Revision, snapshot.ExpectedRevision, snapshot.Coverage, snapshot.Movies)
+}
+
+func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Store, layout layout,
+	scope, nextRevision, expectedRevision string, counts Coverage, items []T) error {
+	if !keyPattern.MatchString(scope) || !keyPattern.MatchString(nextRevision) ||
+		(expectedRevision != "" && !keyPattern.MatchString(expectedRevision)) ||
+		items == nil || len(items) > maxScenes || !validCount(counts.Scenes) || !validCount(counts.Movies.Count) {
+		return ErrInvalid
 	}
-	coverage, err := json.Marshal(snapshot.Coverage)
+	switch counts.DiscoveryStatus {
+	case "idle", "preparing", "ready", "unavailable":
+	default:
+		return ErrInvalid
+	}
+	coverage, err := json.Marshal(counts)
 	if err != nil {
 		return err
 	}
@@ -241,13 +328,26 @@ func (s Store) Publish(ctx context.Context, snapshot Snapshot) error {
 	hash.Write(coverage)
 	encoder := json.NewEncoder(hash)
 	owned := 0
-	for _, scene := range snapshot.Scenes {
-		if err := encoder.Encode(scene); err != nil {
+	seen := make(map[string]struct{}, len(items))
+	rows := make([]creditRow, 0, len(items))
+	for _, item := range items {
+		row, valid := item.row()
+		if _, duplicate := seen[row.id]; duplicate || !valid || !validCredit(row) {
+			return ErrInvalid
+		}
+		seen[row.id] = struct{}{}
+		rows = append(rows, row)
+		// Hash the exact original wire type to preserve acknowledged v1 scene writes.
+		if err := encoder.Encode(item); err != nil {
 			return err
 		}
-		if scene.InLibrary {
+		if row.owned {
 			owned++
 		}
+	}
+	// A partially discovered filmography still has exact counts for the known movies in this snapshot.
+	if layout == movieLayout && (counts.Movies.Total != len(rows) || counts.Movies.InLibrary != owned) {
+		return ErrInvalid
 	}
 	digest := hash.Sum(nil)
 	db, err := s.open(true)
@@ -270,89 +370,127 @@ func (s Store) Publish(ctx context.Context, snapshot Snapshot) error {
 	}
 	var revision string
 	var savedDigest []byte
-	err = tx.QueryRowContext(ctx, "SELECT revision,digest FROM publications WHERE scope=?", snapshot.Scope).Scan(&revision, &savedDigest)
+	scope = layout.scopePrefix + scope
+	err = tx.QueryRowContext(ctx, "SELECT revision,digest FROM publications WHERE scope=?", scope).Scan(&revision, &savedDigest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if revision == snapshot.Revision {
+	if revision == nextRevision {
 		if bytes.Equal(savedDigest, digest) {
 			return nil
 		}
 		return ErrConflict
 	}
-	if revision != snapshot.ExpectedRevision {
+	if revision != expectedRevision {
 		return ErrConflict
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM scenes WHERE scope=?", snapshot.Scope); err != nil {
+	if layout == movieLayout && revision == "" {
+		if _, err := tx.ExecContext(ctx, movieSchema); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM "+layout.table+" WHERE scope=?", scope); err != nil {
 		return err
 	}
-	insert, err := tx.PrepareContext(ctx, "INSERT INTO scenes(scope,ordinal,id,title,source_status,source_label,date,in_library) VALUES(?,?,?,?,?,?,?,?)")
+	insert, err := tx.PrepareContext(ctx, "INSERT INTO "+layout.table+"(scope,ordinal,id,title,source_status,source_label,"+layout.detailColumn+",in_library) VALUES(?,?,?,?,?,?,?,?)")
 	if err != nil {
 		return err
 	}
 	defer insert.Close()
-	for i, scene := range snapshot.Scenes {
-		if _, err := insert.ExecContext(ctx, snapshot.Scope, i, scene.ID, scene.Title, scene.SourceStatus, scene.SourceLabel, scene.Date, scene.InLibrary); err != nil {
+	for i, row := range rows {
+		if _, err := insert.ExecContext(ctx, scope, i, row.id, row.title, row.status, row.label, row.dateOrYear, row.owned); err != nil {
 			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO publications(scope,revision,digest,coverage,total,owned)
-		VALUES(?,?,?,?,?,?)`, snapshot.Scope, snapshot.Revision, digest, string(coverage), len(snapshot.Scenes), owned); err != nil {
+		VALUES(?,?,?,?,?,?)`, scope, nextRevision, digest, string(coverage), len(rows), owned); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s Store) Read(ctx context.Context, scope string, includeMissing bool, limit, offset int) (*Page, error) {
+	page := &Page{Scenes: []Scene{}}
+	err := s.read(ctx, sceneLayout, scope, includeMissing, limit, offset, &page.pageInfo, func(rows *sql.Rows) error {
+		var scene Scene
+		if err := rows.Scan(&scene.ID, &scene.Title, &scene.SourceStatus, &scene.SourceLabel, &scene.Date, &scene.InLibrary); err != nil {
+			return err
+		}
+		page.Scenes = append(page.Scenes, scene)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
+}
+
+func (s Store) ReadMovies(ctx context.Context, scope string, includeMissing bool, limit, offset int) (*MoviePage, error) {
+	page := &MoviePage{Movies: []Movie{}}
+	err := s.read(ctx, movieLayout, scope, includeMissing, limit, offset, &page.pageInfo, func(rows *sql.Rows) error {
+		var movie Movie
+		if err := rows.Scan(&movie.MovieID, &movie.Title, &movie.SourceStatus, &movie.SourceLabel, &movie.Year, &movie.InLibrary); err != nil {
+			return err
+		}
+		page.Movies = append(page.Movies, movie)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
+}
+
+func (s Store) read(ctx context.Context, layout layout, scope string, includeMissing bool, limit, offset int, page *pageInfo, scan func(*sql.Rows) error) error {
 	if !keyPattern.MatchString(scope) || limit < 1 || limit > 200 || offset < 0 || offset > 500000 {
-		return nil, ErrInvalid
+		return ErrInvalid
 	}
 	db, err := s.open(false)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
 	if err := checkSchema(ctx, tx, false); err != nil {
-		return nil, err
+		return err
 	}
-	page := &Page{Scenes: []Scene{}}
 	var coverage string
 	var owned int
+	scope = layout.scopePrefix + scope
 	err = tx.QueryRowContext(ctx, "SELECT revision,coverage,total,owned FROM publications WHERE scope=?", scope).Scan(&page.Revision, &coverage, &page.Total, &owned)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := json.Unmarshal([]byte(coverage), &page.Coverage); err != nil {
-		return nil, err
+		return err
 	}
-	query := "SELECT id,title,source_status,source_label,date,in_library FROM scenes WHERE scope=?"
+	query := "SELECT id,title,source_status,source_label," + layout.detailColumn + ",in_library FROM " + layout.table + " WHERE scope=?"
 	if !includeMissing {
 		query += " AND in_library=1"
 		page.Total = owned
 	}
 	rows, err := tx.QueryContext(ctx, query+" ORDER BY ordinal LIMIT ? OFFSET ?", scope, limit, offset)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
+	count := 0
 	for rows.Next() {
-		var scene Scene
-		if err := rows.Scan(&scene.ID, &scene.Title, &scene.SourceStatus, &scene.SourceLabel, &scene.Date, &scene.InLibrary); err != nil {
-			return nil, err
+		if err := scan(rows); err != nil {
+			return err
 		}
-		page.Scenes = append(page.Scenes, scene)
+		count++
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	page.HasMore = offset+len(page.Scenes) < page.Total
-	return page, nil
+	page.HasMore = offset+count < page.Total
+	return nil
 }

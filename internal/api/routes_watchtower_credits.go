@@ -18,6 +18,7 @@ import (
 )
 
 const watchtowerCreditsEndpoint = "/watchtower/performer-scenes"
+const watchtowerMovieCreditsEndpoint = "/watchtower/performer-movies"
 const maxCreditsBody = 32 << 20
 
 var creditScope = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -28,7 +29,8 @@ var creditScope = regexp.MustCompile(`^[0-9a-f]{64}$`)
 func watchtowerCreditsAccess(apiKey func() string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.TrimRight(r.URL.Path, "/") == watchtowerCreditsEndpoint {
+			path := strings.TrimRight(r.URL.Path, "/")
+			if path == watchtowerCreditsEndpoint || path == watchtowerMovieCreditsEndpoint {
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("X-WatchTower-Credits", "1")
 				keys := r.Header.Values(session.ApiKeyHeader)
@@ -61,8 +63,9 @@ func watchtowerCreditsHandler(databasePath func() string) http.HandlerFunc {
 			return
 		}
 		store := watchtowercredits.Store{DatabasePath: absolute}
+		movies := strings.TrimRight(r.URL.Path, "/") == watchtowerMovieCreditsEndpoint
 		if r.Method == http.MethodPut {
-			publishWatchtowerCredits(w, r, &store)
+			publishWatchtowerCredits(w, r, &store, movies)
 			return
 		}
 		scope, missing, limit, offset, ok := creditPageQuery(r.URL.RawQuery)
@@ -70,7 +73,12 @@ func watchtowerCreditsHandler(databasePath func() string) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
-		page, err := store.Read(r.Context(), scope, missing, limit, offset)
+		var page any
+		if movies {
+			page, err = store.ReadMovies(r.Context(), scope, missing, limit, offset)
+		} else {
+			page, err = store.Read(r.Context(), scope, missing, limit, offset)
+		}
 		if err != nil {
 			w.WriteHeader(creditsStatus(err))
 			return
@@ -116,7 +124,7 @@ func creditPageQuery(raw string) (scope string, missing bool, limit, offset int,
 	return
 }
 
-func publishWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *watchtowercredits.Store) {
+func publishWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *watchtowercredits.Store, movies bool) {
 	if r.URL.RawQuery != "" {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
@@ -134,8 +142,13 @@ func publishWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *wat
 	defer body.Close()
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
-	var snapshot watchtowercredits.Snapshot
-	if err = dec.Decode(&snapshot); err == nil {
+	var scenes watchtowercredits.Snapshot
+	var films watchtowercredits.MovieSnapshot
+	var snapshot any = &scenes
+	if movies {
+		snapshot = &films
+	}
+	if err = dec.Decode(snapshot); err == nil {
 		var extra json.RawMessage
 		switch err = dec.Decode(&extra); err {
 		case nil:
@@ -154,7 +167,12 @@ func publishWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *wat
 		}
 		return
 	}
-	if err := store.Publish(r.Context(), snapshot); err != nil {
+	if movies {
+		err = store.PublishMovies(r.Context(), films)
+	} else {
+		err = store.Publish(r.Context(), scenes)
+	}
+	if err != nil {
 		w.WriteHeader(creditsStatus(err))
 		return
 	}

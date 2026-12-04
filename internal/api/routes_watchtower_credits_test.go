@@ -14,40 +14,42 @@ import (
 )
 
 func TestWatchtowerCreditAccess(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
-		for _, test := range []struct {
-			name       string
-			configured string
-			keys       []string
-			want       int
-		}{
-			{"no configured key", "", nil, http.StatusUnauthorized},
-			{"session and URL key only", "fixture", nil, http.StatusUnauthorized},
-			{"incorrect header", "fixture", []string{"other"}, http.StatusUnauthorized},
-			{"duplicate header", "fixture", []string{"fixture", "fixture"}, http.StatusUnauthorized},
-			{"authorized", "fixture", []string{"fixture"}, http.StatusNoContent},
-		} {
-			t.Run(method+"/"+test.name, func(t *testing.T) {
-				req := httptest.NewRequest(method, watchtowerCreditsEndpoint, nil)
-				req.AddCookie(&http.Cookie{Name: "session", Value: "fixture-session"})
-				if test.keys == nil {
-					req.URL.RawQuery = "apikey=fixture"
-				}
-				for _, key := range test.keys {
-					req.Header.Add(session.ApiKeyHeader, key)
-				}
-				out := httptest.NewRecorder()
-				guard := watchtowerCreditsAccess(func() string { return test.configured })
-				guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.WriteHeader(http.StatusNoContent)
-				})).ServeHTTP(out, req)
-				if out.Code != test.want || out.Header().Get("Cache-Control") != "no-store" || out.Header().Get("X-WatchTower-Credits") != "1" {
-					t.Fatalf("unexpected response: status %d, headers %v", out.Code, out.Header())
-				}
-				if out.Body.Len() != 0 {
-					t.Fatal("authorization response echoed inputs")
-				}
-			})
+	for _, endpoint := range []string{watchtowerCreditsEndpoint, watchtowerMovieCreditsEndpoint} {
+		for _, method := range []string{http.MethodGet, http.MethodPut} {
+			for _, test := range []struct {
+				name       string
+				configured string
+				keys       []string
+				want       int
+			}{
+				{"no configured key", "", nil, http.StatusUnauthorized},
+				{"session and URL key only", "fixture", nil, http.StatusUnauthorized},
+				{"incorrect header", "fixture", []string{"other"}, http.StatusUnauthorized},
+				{"duplicate header", "fixture", []string{"fixture", "fixture"}, http.StatusUnauthorized},
+				{"authorized", "fixture", []string{"fixture"}, http.StatusNoContent},
+			} {
+				t.Run(endpoint+"/"+method+"/"+test.name, func(t *testing.T) {
+					req := httptest.NewRequest(method, endpoint, nil)
+					req.AddCookie(&http.Cookie{Name: "session", Value: "fixture-session"})
+					if test.keys == nil {
+						req.URL.RawQuery = "apikey=fixture"
+					}
+					for _, key := range test.keys {
+						req.Header.Add(session.ApiKeyHeader, key)
+					}
+					out := httptest.NewRecorder()
+					guard := watchtowerCreditsAccess(func() string { return test.configured })
+					guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.WriteHeader(http.StatusNoContent)
+					})).ServeHTTP(out, req)
+					if out.Code != test.want || out.Header().Get("Cache-Control") != "no-store" || out.Header().Get("X-WatchTower-Credits") != "1" {
+						t.Fatalf("unexpected response: status %d, headers %v", out.Code, out.Header())
+					}
+					if out.Body.Len() != 0 {
+						t.Fatal("authorization response echoed inputs")
+					}
+				})
+			}
 		}
 	}
 }
@@ -93,5 +95,44 @@ func TestWatchtowerCreditsPublicationHTTP(t *testing.T) {
 	var page watchtowercredits.Page
 	if err := json.NewDecoder(result.Body).Decode(&page); err != nil || page.Revision != revision || page.Total != 0 || page.Scenes == nil {
 		t.Fatal("empty publication missing from page")
+	}
+}
+
+func TestWatchtowerMoviePublicationHTTP(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "library.sqlite")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := watchtowerCreditsAccess(func() string { return "fixture" })(watchtowerCreditsHandler(func() string { return path }))
+	scope := strings.Repeat("a", 64)
+	movieID := "movie:" + strings.Repeat("d", 64)
+	body := `{"scope":"` + scope + `","revision":"` + strings.Repeat("f", 64) +
+		`","coverage":{"discovery_status":"ready","movies":{"total":1,"in_library":1,"total_verified":true}},` +
+		`"movies":[{"movie_id":"` + movieID + `","title":"A feature","year":2004,"source_status":"provider","source_label":"IPTV","in_library":true}]}`
+	call := func(endpoint, method, query, payload string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, endpoint+query, strings.NewReader(payload))
+		r.Header.Set(session.ApiKeyHeader, "fixture")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("X-WatchTower-Credits") != "1" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %s %s status %d", method, endpoint, w.Code)
+		}
+		return w
+	}
+	query := "?scope=" + scope
+	call(watchtowerMovieCreditsEndpoint, http.MethodGet, query, "", http.StatusNotFound)
+	call(watchtowerMovieCreditsEndpoint, http.MethodPut, "", strings.Replace(body, movieID, "17", 1), http.StatusUnprocessableEntity)
+	call(watchtowerMovieCreditsEndpoint, http.MethodPut, "", strings.Replace(body, "\"in_library\":true", "\"source_url\":\"x\"", 1), http.StatusUnprocessableEntity)
+	call(watchtowerCreditsEndpoint, http.MethodPut, "", body, http.StatusUnprocessableEntity)
+	call(watchtowerMovieCreditsEndpoint, http.MethodPut, "", body, http.StatusNoContent)
+	call(watchtowerCreditsEndpoint, http.MethodGet, query, "", http.StatusNotFound)
+	out := call(watchtowerMovieCreditsEndpoint, http.MethodGet, query, "", http.StatusOK)
+	var result watchtowercredits.MoviePage
+	if err := json.NewDecoder(out.Body).Decode(&result); err != nil || result.Total != 1 || len(result.Movies) != 1 ||
+		result.Movies[0].MovieID != movieID || result.Movies[0].Year == nil || *result.Movies[0].Year != 2004 ||
+		result.Movies[0].SourceLabel != "IPTV" || !result.Coverage.Movies.TotalVerified {
+		t.Fatalf("movie response: %+v, %v", result, err)
 	}
 }
