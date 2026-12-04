@@ -46,6 +46,7 @@ type ScanGenerator interface {
 type ScanHandler struct {
 	CreatorUpdater       ScanCreatorUpdater
 	GalleryFinderUpdater ScanGalleryFinderUpdater
+	ReconcileWorkType    func(context.Context, int) error
 
 	ScanGenerator  ScanGenerator
 	CaptionUpdater video.CaptionUpdater
@@ -137,6 +138,13 @@ func (h *ScanHandler) Handle(ctx context.Context, f models.File, oldFile models.
 
 	if err := h.associateGallery(ctx, existing, f); err != nil {
 		return err
+	}
+	if h.ReconcileWorkType != nil {
+		for _, s := range existing {
+			if err := h.ReconcileWorkType(ctx, s.ID); err != nil {
+				return fmt.Errorf("reconciling WatchTower work type: %w", err)
+			}
+		}
 	}
 
 	// do this after the commit so that cover generation doesn't hold up the transaction

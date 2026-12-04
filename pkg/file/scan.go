@@ -348,6 +348,7 @@ type ScanFileResult struct {
 	Renamed            bool
 	Updated            bool
 	FingerprintChanged bool
+	HandlersSkipped    bool
 }
 
 func (r ScanFileResult) IsUnchanged() bool {
@@ -888,13 +889,15 @@ func (s *Scanner) onUnchangedFile(ctx context.Context, f ScannedFile, existing m
 		// as well. We do this by indicating that the file is updated.
 		if isMissingMetdata {
 			return &ScanFileResult{
-				File:    existing,
-				Updated: true,
+				File:            existing,
+				Updated:         true,
+				HandlersSkipped: true,
 			}, nil
 		}
 
 		return &ScanFileResult{
-			File: existing,
+			File:            existing,
+			HandlersSkipped: true,
 		}, nil
 	}
 
