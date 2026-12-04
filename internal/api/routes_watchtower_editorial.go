@@ -54,6 +54,7 @@ func watchtowerEditorialLock(apiKey func() string, db *sqlite.Database) http.Han
 			return
 		}
 		w.Header().Set("X-WatchTower-Editorial-Lock", "1")
+		w.Header().Set("X-WatchTower-Editorial-Unlock", "1")
 		w.Header().Set("X-WatchTower-Editorial-Promotion", "1")
 		if r.URL.RawQuery != "" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -63,8 +64,8 @@ func watchtowerEditorialLock(apiKey func() string, db *sqlite.Database) http.Han
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.Method != http.MethodPost && r.Method != http.MethodPut {
-			w.Header().Set("Allow", "HEAD, POST, PUT")
+		if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodDelete {
+			w.Header().Set("Allow", "HEAD, POST, PUT, DELETE")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
@@ -76,7 +77,13 @@ func watchtowerEditorialLock(apiKey func() string, db *sqlite.Database) http.Han
 		if !decodeCreditsBody(w, r, &record, 1024) {
 			return
 		}
-		result, err := db.EditorialRecord(r.Context(), record, r.Method == http.MethodPut)
+		var result sqlite.EditorialStatus
+		var err error
+		if r.Method == http.MethodDelete {
+			result, err = db.ReleaseEditorialRecord(r.Context(), record)
+		} else {
+			result, err = db.EditorialRecord(r.Context(), record, r.Method == http.MethodPut)
+		}
 		if err != nil {
 			switch {
 			case errors.Is(err, sql.ErrNoRows):

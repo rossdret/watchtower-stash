@@ -14,6 +14,7 @@ func TestWatchtowerEditorialHTTPAndMutationIntent(t *testing.T) {
 	}{
 		{"HEAD", "wrong", http.StatusUnauthorized}, {"HEAD", "editor-test-key", http.StatusNoContent},
 		{"GET", "editor-test-key", http.StatusMethodNotAllowed}, {"POST", "editor-test-key", http.StatusServiceUnavailable},
+		{"DELETE", "wrong", http.StatusUnauthorized}, {"DELETE", "editor-test-key", http.StatusServiceUnavailable},
 	} {
 		r := httptest.NewRequest(tc.method, "/watchtower/editorial-lock", nil)
 		r.Header.Set("ApiKey", tc.key)
