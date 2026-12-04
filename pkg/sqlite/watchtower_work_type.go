@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS wt_work_assets (
 CREATE INDEX IF NOT EXISTS wt_work_asset_md5 ON wt_work_assets(md5,size) WHERE md5<>'';
 CREATE INDEX IF NOT EXISTS wt_work_asset_sha256 ON wt_work_assets(sha256,size) WHERE sha256<>'';
 CREATE INDEX IF NOT EXISTS wt_work_asset_sample ON wt_work_assets(oshash,phash,size) WHERE oshash<>'' AND phash<>'';
+CREATE TABLE IF NOT EXISTS wt_work_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    movie_root TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS wt_work_sources (
     source TEXT NOT NULL, source_id TEXT NOT NULL,
     work_id INTEGER NOT NULL REFERENCES wt_work_types(id),
@@ -102,7 +106,7 @@ type workRecord struct {
 
 func installWorkTypes(ctx context.Context, tx *sqlx.Tx) error {
 	var exists bool
-	if err := tx.GetContext(ctx, &exists, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='wt_work_sources' AND type='table')"); err != nil || exists {
+	if err := tx.GetContext(ctx, &exists, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='wt_work_policy' AND type='table')"); err != nil || exists {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, workTypeSchema)

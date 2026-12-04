@@ -3,8 +3,9 @@ package api
 import (
 	"database/sql"
 	"errors"
-	"github.com/stashapp/stash/pkg/sqlite"
 	"net/http"
+
+	"github.com/stashapp/stash/pkg/sqlite"
 )
 
 func watchtowerWorkTypeHandler(apiKey func() string, db *sqlite.Database, inventory bool) http.HandlerFunc {
@@ -40,13 +41,14 @@ func watchtowerWorkTypeHandler(apiKey func() string, db *sqlite.Database, invent
 		var err error
 		if inventory {
 			var in struct {
-				After int `json:"after"`
-				Limit int `json:"limit"`
+				After     int     `json:"after"`
+				Limit     int     `json:"limit"`
+				MovieRoot *string `json:"movie_root"`
 			}
-			if !decodeCreditsBody(w, r, &in, 4096) {
+			if !decodeCreditsBody(w, r, &in, 64<<10) {
 				return
 			}
-			result, err = db.InventoryWorkTypes(r.Context(), in.After, in.Limit)
+			result, err = db.InventoryWorkTypes(r.Context(), in.After, in.Limit, in.MovieRoot)
 		} else {
 			var in sqlite.WorkTypeInput
 			if !decodeCreditsBody(w, r, &in, 4096) {

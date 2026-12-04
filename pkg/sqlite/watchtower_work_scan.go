@@ -38,8 +38,9 @@ func sceneFileEvidence(ctx context.Context, tx *sqlx.Tx, scene int) ([]fileEvide
         coalesce(max(CASE WHEN p.type='oshash' THEN hex(p.fingerprint) END),'') oshash,
         coalesce(max(CASE WHEN p.type='phash' THEN hex(p.fingerprint) END),'') phash
         FROM scenes_files sf JOIN files f ON f.id=sf.file_id JOIN folders d ON d.id=f.parent_folder_id
+        LEFT JOIN video_files video ON video.file_id=f.id
         LEFT JOIN files_fingerprints p ON p.file_id=f.id AND p.type IN ('sha256','md5','oshash','phash')
-        WHERE sf.scene_id=? GROUP BY f.id,sf."primary" ORDER BY sf."primary" DESC,f.id`, scene)
+        WHERE sf.scene_id=? GROUP BY f.id,sf."primary" ORDER BY coalesce(video.height,0) DESC,coalesce(video.width,0) DESC,sf."primary" DESC,f.id`, scene)
 	return files, err
 }
 
@@ -172,34 +173,32 @@ func detachedWork(ctx context.Context, tx *sqlx.Tx, scene int, files []fileEvide
 	return w, nil
 }
 
-var movieURL = regexp.MustCompile(`^https://(?:www\.)?(?:themoviedb\.org/movie/([1-9][0-9]{0,9})(?:-[A-Za-z0-9-]+)?|theporndb\.net/movies/([1-9][0-9]{0,17}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}))/?$`)
+var movieURL = regexp.MustCompile(`^https://(?:www\.)?(?:themoviedb\.org/movie/([1-9][0-9]{0,9})(?:-[A-Za-z0-9-]+)?|theporndb\.net/movies/([1-9][0-9]{0,17}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}))$`)
 var sceneURL = regexp.MustCompile(`^https://(?:www\.)?(?:stashdb\.org|theporndb\.net)/scenes/[0-9A-Fa-f-]+/?$`)
 var componentName = regexp.MustCompile(`(?i)\b(?:(?:scene|chapter|part|disc|disk|cd|pt)\s*[-.# ]*\d+|trailer|teaser|sample|behind the scenes)\b`)
 
-func inferSceneWork(ctx context.Context, tx *sqlx.Tx, scene int, f fileEvidence) (string, string, error) {
-	folder := "/" + strings.Trim(strings.ToLower(strings.ReplaceAll(f.Folder, "\\", "/")), "/") + "/"
-	if strings.Contains(folder, "/watchtower scene imports/") {
-		return "scene", "", nil
+func inferSceneWork(ctx context.Context, tx *sqlx.Tx, scene int, files []fileEvidence) (string, string, error) {
+	root, err := configuredMovieRoot(ctx, tx)
+	if err != nil {
+		return "", "", err
 	}
-	if strings.Contains(folder, "/watchtower movie imports/") {
-		return "movie", "", nil
+	var f fileEvidence
+	if len(files) > 0 {
+		f = files[0]
+	}
+	browser, feature := classifyWorkPath(root, f)
+	if browser != "" {
+		return browser, "", nil
 	}
 	var info struct {
-		Title      string
-		Chapter    bool
-		Registry   bool
-		Feature    bool
-		Groupmatch bool
+		Title    string
+		Chapter  bool
+		Registry bool
 	}
-	err := tx.GetContext(ctx, &info, `SELECT coalesce(s.title,'') title,
+	err = tx.GetContext(ctx, &info, `SELECT coalesce(s.title,'') title,
         EXISTS(SELECT 1 FROM groups_scenes g WHERE g.scene_id=s.id AND g.scene_index>0) chapter,
-        EXISTS(SELECT 1 FROM scene_stash_ids x WHERE x.scene_id=s.id AND rtrim(lower(x.endpoint),'/')='https://stashdb.org/graphql' AND length(x.stash_id)>0) registry,
-        EXISTS(SELECT 1 FROM scenes_tags st JOIN tags t ON t.id=st.tag_id WHERE st.scene_id=s.id AND lower(trim(t.name)) IN
-            ('full movie','full movies','full film','full length movie','full length film','full feature','full feature film','feature film','feature length movie','feature length film')) feature,
-        EXISTS(SELECT 1 FROM groups_scenes gs JOIN groups g ON g.id=gs.group_id JOIN video_files v ON v.file_id=?
-            WHERE gs.scene_id=s.id AND coalesce(gs.scene_index,0)=0 AND lower(trim(s.title))=lower(trim(g.name))
-            AND g.duration>=2400 AND abs(v.duration-g.duration)<=min(120,g.duration*.03)) groupmatch
-        FROM scenes s WHERE s.id=?`, f.FileID, scene)
+        EXISTS(SELECT 1 FROM scene_stash_ids x WHERE x.scene_id=s.id AND rtrim(lower(x.endpoint),'/')='https://stashdb.org/graphql' AND length(x.stash_id)>0) registry
+        FROM scenes s WHERE s.id=?`, scene)
 	if err != nil {
 		return "", "", err
 	}
@@ -208,10 +207,16 @@ func inferSceneWork(ctx context.Context, tx *sqlx.Tx, scene int, f fileEvidence)
 		return "", "", err
 	}
 	films := map[string]string{}
+	possibleMovieLink := false
 	for _, link := range links {
-		if sceneURL.MatchString(link) {
-			info.Registry = true
+		low := strings.ToLower(link)
+		if strings.Contains(low, "/scenes/") {
+			if sceneURL.MatchString(link) || info.Chapter || info.Registry {
+				return "scene", "", nil
+			}
+			return "unclassified", "", nil
 		}
+		possibleMovieLink = possibleMovieLink || strings.Contains(low, "/movie/") || strings.Contains(low, "/movies/")
 		if m := movieURL.FindStringSubmatch(link); m != nil {
 			source, id := "tmdb", m[1]
 			if id == "" {
@@ -228,9 +233,6 @@ func inferSceneWork(ctx context.Context, tx *sqlx.Tx, scene int, f fileEvidence)
 	if info.Chapter {
 		return "scene", "", nil
 	}
-	if len(films) > 0 && info.Registry {
-		return "unclassified", "", nil
-	}
 	if len(films) > 0 {
 		for _, s := range []string{"theporndb", "tmdb"} {
 			if id := films[s]; id != "" {
@@ -238,12 +240,40 @@ func inferSceneWork(ctx context.Context, tx *sqlx.Tx, scene int, f fileEvidence)
 			}
 		}
 	}
-	if info.Registry {
+	component := componentName.MatchString(workWords(info.Title))
+	singleFile := len(files) == 1 && f.FileID > 0 && f.Size > 0 && f.Size <= 9999999999999999
+	if info.Registry && (component || possibleMovieLink || !feature || !singleFile || !singleOriginalMovie(links)) {
 		return "scene", "", nil
 	}
-	component := componentName.MatchString(strings.ReplaceAll(info.Title+" "+f.Name, "_", " "))
-	if !component && (info.Feature || info.Groupmatch || strings.HasPrefix(folder, "/videos/full movies/") && !componentName.MatchString(strings.ReplaceAll(folder, "_", " "))) {
+	if possibleMovieLink || component {
+		return "unclassified", "", nil
+	}
+	if feature {
 		return "movie", "", nil
+	}
+	var tags []string
+	if err = tx.SelectContext(ctx, &tags, `SELECT t.name FROM scenes_tags st JOIN tags t ON t.id=st.tag_id WHERE st.scene_id=?`, scene); err != nil {
+		return "", "", err
+	}
+	for _, tag := range tags {
+		switch workWords(tag) {
+		case "full movie", "full movies", "full film", "full length movie", "full length film", "full feature", "full feature film", "feature film", "feature length movie", "feature length film":
+			return "movie", "", nil
+		}
+	}
+	if name := workWords(info.Title); name != "" && f.FileID != 0 {
+		var groups []string
+		err = tx.SelectContext(ctx, &groups, `SELECT coalesce(g.name,'') FROM groups_scenes gs JOIN groups g ON g.id=gs.group_id
+			JOIN video_files v ON v.file_id=? WHERE gs.scene_id=? AND coalesce(gs.scene_index,0)=0
+			AND g.duration>=2400 AND abs(v.duration-g.duration)<=min(120,g.duration*.03)`, f.FileID, scene)
+		if err != nil {
+			return "", "", err
+		}
+		for _, group := range groups {
+			if name == workWords(group) {
+				return "movie", "", nil
+			}
+		}
 	}
 	return "unclassified", "", nil
 }
@@ -294,11 +324,7 @@ func reconcileSceneWork(ctx context.Context, tx *sqlx.Tx, scene int) (workRecord
 		return w, err
 	}
 	if w.Authority == "unset" || w.Authority == "scan" {
-		var primary fileEvidence
-		if len(files) > 0 {
-			primary = files[0]
-		}
-		kind, edition, e := inferSceneWork(ctx, tx, scene, primary)
+		kind, edition, e := inferSceneWork(ctx, tx, scene, files)
 		if e != nil {
 			return w, e
 		}
@@ -348,7 +374,7 @@ type WorkInventoryPage struct {
 	Counts    map[string]int `json:"counts"`
 }
 
-func (db *Database) InventoryWorkTypes(ctx context.Context, after, limit int) (WorkInventoryPage, error) {
+func (db *Database) InventoryWorkTypes(ctx context.Context, after, limit int, movieRoot *string) (WorkInventoryPage, error) {
 	out := WorkInventoryPage{After: after, Counts: map[string]int{"scene": 0, "movie": 0, "unclassified": 0}}
 	if after < 0 || limit < 1 || limit > 500 {
 		return out, ErrInvalidWorkType
@@ -360,6 +386,24 @@ func (db *Database) InventoryWorkTypes(ctx context.Context, after, limit int) (W
 		}
 		if err = installWorkTypes(ctx, tx); err != nil {
 			return err
+		}
+		if movieRoot != nil {
+			root, valid := normalizedWorkPath(*movieRoot)
+			if !valid {
+				return ErrInvalidWorkType
+			}
+			current, e := configuredMovieRoot(ctx, tx)
+			if e != nil {
+				return e
+			}
+			if root != current {
+				if after != 0 {
+					return ErrWorkTypeConflict
+				}
+				if _, err = tx.ExecContext(ctx, `INSERT INTO wt_work_policy(id,movie_root) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET movie_root=excluded.movie_root`, root); err != nil {
+					return err
+				}
+			}
 		}
 		var ids []int
 		if err = tx.SelectContext(ctx, &ids, "SELECT id FROM scenes WHERE id>? ORDER BY id LIMIT ?", after, limit+1); err != nil {

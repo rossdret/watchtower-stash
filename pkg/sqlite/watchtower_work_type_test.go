@@ -46,7 +46,7 @@ func TestWatchTowerScannedWorkKeepsAuthorityAndRecognizesOnlyTheSameAsset(t *tes
 		t.Helper()
 		after := 0
 		for {
-			p, err := db.InventoryWorkTypes(ctx, after, 1)
+			p, err := db.InventoryWorkTypes(ctx, after, 1, nil)
 			require.NoError(t, err)
 			if p.Done {
 				break
