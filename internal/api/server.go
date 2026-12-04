@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql"
 	gqlHandler "github.com/99designs/gqlgen/graphql/handler"
 	gqlExtension "github.com/99designs/gqlgen/graphql/handler/extension"
 	gqlLru "github.com/99designs/gqlgen/graphql/handler/lru"
@@ -156,6 +157,9 @@ func Initialize() (*Server, error) {
 		Repository: repo,
 	}
 
+	r.Use(func(next http.Handler) http.Handler {
+		return watchtowerDiscoveryGraphQL(next, cfg.GetAPIKey, mgr.Database.DiscoveryContext)
+	})
 	r.Use(dataloaders.Middleware)
 
 	pluginCache := mgr.PluginCache
@@ -174,6 +178,12 @@ func Initialize() (*Server, error) {
 
 	gqlSrv := gqlHandler.New(NewExecutableSchema(Config{Resolvers: resolver}))
 	gqlSrv.SetRecoverFunc(recoverFunc)
+	gqlSrv.AroundOperations(func(ctx context.Context, next graphql.OperationHandler) graphql.ResponseHandler {
+		if ctx.Value(discoveryGraphQLRequest{}) != nil && graphql.GetOperationContext(ctx).Operation.Operation != ast.Query {
+			return graphql.OneShot(graphql.ErrorResponse(ctx, "Discovery directory access is read-only"))
+		}
+		return next(ctx)
+	})
 	gqlSrv.AddTransport(gqlTransport.Websocket{
 		Upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
@@ -226,6 +236,7 @@ func Initialize() (*Server, error) {
 	r.HandleFunc(watchtowerMovieCreditsEndpoint, credits)
 	r.HandleFunc(watchtowerCreditsUploadEndpoint, credits)
 	r.HandleFunc(watchtowerMovieCreditsUploadEndpoint, credits)
+	r.HandleFunc(watchtowerDiscoveryEndpoint, watchtowerDiscoveryHandler(cfg.GetAPIKey, mgr.Database.DatabasePath))
 
 	r.HandleFunc("/css", cssHandler(cfg))
 	r.HandleFunc("/javascript", javascriptHandler(cfg))

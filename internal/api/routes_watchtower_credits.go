@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/session"
 	"github.com/stashapp/stash/pkg/watchtowercredits"
 )
@@ -26,6 +27,11 @@ const maxCreditChunkBody = 2 << 20
 
 var creditScope = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func watchtowerAPIKeyMatches(r *http.Request, expected string) bool {
+	keys := r.Header.Values(session.ApiKeyHeader)
+	return expected != "" && len(keys) == 1 && subtle.ConstantTimeCompare([]byte(keys[0]), []byte(expected)) == 1
+}
+
 // This route is a server-to-server integration. A Stash browser session or
 // a key in the URL cannot authorize it. Successful requests still pass through
 // the normal Stash authentication and external-access checks.
@@ -37,9 +43,7 @@ func watchtowerCreditsAccess(apiKey func() string) func(http.Handler) http.Handl
 			case watchtowerCreditsEndpoint, watchtowerMovieCreditsEndpoint, watchtowerCreditsUploadEndpoint, watchtowerMovieCreditsUploadEndpoint:
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("X-WatchTower-Credits", "1")
-				keys := r.Header.Values(session.ApiKeyHeader)
-				expected := apiKey()
-				if expected == "" || len(keys) != 1 || subtle.ConstantTimeCompare([]byte(keys[0]), []byte(expected)) != 1 {
+				if !watchtowerAPIKeyMatches(r, apiKey()) {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
@@ -109,8 +113,7 @@ func watchtowerCreditsHandler(databasePath func() string) http.HandlerFunc {
 			w.WriteHeader(creditsStatus(err))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(page)
+		writeWatchtowerJSON(w, page)
 	}
 }
 
@@ -193,11 +196,12 @@ func decodeCreditsBody(w http.ResponseWriter, r *http.Request, target any, maxSi
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(target); err == nil {
 		var extra json.RawMessage
-		switch err = dec.Decode(&extra); err {
-		case nil:
+		err = dec.Decode(&extra)
+		if err == nil {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return false
-		case io.EOF:
+		}
+		if errors.Is(err, io.EOF) {
 			err = nil
 		}
 	}
@@ -282,8 +286,14 @@ func uploadWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *watc
 		w.WriteHeader(creditsStatus(err))
 		return
 	}
+	writeWatchtowerJSON(w, receipt)
+}
+
+func writeWatchtowerJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(receipt)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		logger.Warnf("Error writing WatchTower response: %v", err)
+	}
 }
 
 func creditsStatus(err error) int {

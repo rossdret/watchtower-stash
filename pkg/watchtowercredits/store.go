@@ -202,37 +202,57 @@ func validCoverage(counts Coverage) bool {
 	return false
 }
 
+// Release the read snapshot or roll back an unfinished write. A committed
+// transaction is already closed. Preserve the operation's original error.
+func finishTransaction(tx *sql.Tx, resultErr *error) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) && *resultErr == nil {
+		*resultErr = err
+	}
+}
+
 func (s Store) open(write bool) (*sql.DB, error) {
+	dsn, err := s.fileURI(write)
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite3", dsn)
+}
+
+func (s Store) SidecarPath() string {
+	return s.DatabasePath + ".watchtower-credits.sqlite"
+}
+
+func (s Store) fileURI(write bool) (string, error) {
 	if !filepath.IsAbs(s.DatabasePath) {
-		return nil, errors.New("Stash database path is not absolute")
+		return "", errors.New("Stash database path is not absolute")
 	}
 	base, err := os.Stat(s.DatabasePath)
 	if err != nil || !base.Mode().IsRegular() {
-		return nil, errors.New("Stash database unavailable")
+		return "", errors.New("Stash database unavailable")
 	}
-	path := s.DatabasePath + ".watchtower-credits.sqlite"
+	path := s.SidecarPath()
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		if !write {
-			return nil, ErrNotFound
+			return "", ErrNotFound
 		}
 		// Start with owner-only file permissions where supported. SQLite opens
 		// the existing file in rw mode, so a missing file cannot reappear on a read.
 		f, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if createErr == nil {
 			if err := f.Close(); err != nil {
-				return nil, err
+				return "", err
 			}
 		} else if !os.IsExist(createErr) {
-			return nil, createErr
+			return "", createErr
 		}
 		info, err = os.Lstat(path)
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if !info.Mode().IsRegular() || os.SameFile(info, base) {
-		return nil, errors.New("invalid performer credits sidecar")
+		return "", errors.New("invalid performer credits sidecar")
 	}
 	p := filepath.ToSlash(path)
 	if len(p) > 1 && p[1] == ':' {
@@ -245,7 +265,7 @@ func (s Store) open(write bool) (*sql.DB, error) {
 		q.Set("_synchronous", "FULL")
 	}
 	u := url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}
-	return sql.Open("sqlite3", u.String())
+	return u.String(), nil
 }
 
 // The application ID prevents an unrelated SQLite file at the sidecar path
@@ -321,7 +341,7 @@ func (s Store) PublishMovies(ctx context.Context, snapshot MovieSnapshot) error 
 }
 
 func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Store, layout layout,
-	scope, nextRevision, expectedRevision string, counts Coverage, items []T) error {
+	scope, nextRevision, expectedRevision string, counts Coverage, items []T) (resultErr error) {
 	if !keyPattern.MatchString(scope) || !keyPattern.MatchString(nextRevision) ||
 		(expectedRevision != "" && !keyPattern.MatchString(expectedRevision)) ||
 		items == nil || len(items) > maxScenes || !validCoverage(counts) {
@@ -366,7 +386,7 @@ func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Stor
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	// Bulk replacement is bounded. Keep its dirty pages in memory so SQLite
 	// can serve the last published pages to readers until commit.
 	if _, err := tx.ExecContext(ctx, "PRAGMA cache_spill=OFF"); err != nil {
@@ -452,7 +472,7 @@ func (s Store) ReadMovies(ctx context.Context, scope string, includeMissing bool
 	return page, nil
 }
 
-func (s Store) read(ctx context.Context, layout layout, scope string, includeMissing bool, limit, offset int, page *pageInfo, scan func(*sql.Rows) error) error {
+func (s Store) read(ctx context.Context, layout layout, scope string, includeMissing bool, limit, offset int, page *pageInfo, scan func(*sql.Rows) error) (resultErr error) {
 	if !keyPattern.MatchString(scope) || limit < 1 || limit > 200 || offset < 0 || offset > 2147483646 {
 		return ErrInvalid
 	}
@@ -465,7 +485,7 @@ func (s Store) read(ctx context.Context, layout layout, scope string, includeMis
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finishTransaction(tx, &resultErr)
 	if err := checkSchema(ctx, tx, false); err != nil {
 		return err
 	}

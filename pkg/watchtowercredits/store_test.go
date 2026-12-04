@@ -2,6 +2,7 @@ package watchtowercredits
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,15 @@ import (
 	"strings"
 	"testing"
 )
+
+func closeTestTransaction(t *testing.T, tx *sql.Tx) {
+	t.Helper()
+	var err error
+	finishTransaction(tx, &err)
+	if err != nil {
+		t.Error(err)
+	}
+}
 
 func testStore(t *testing.T) Store {
 	t.Helper()
@@ -156,7 +166,7 @@ func TestReaderSeesPreviousCreditsDuringWriteTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer closeTestTransaction(t, tx)
 	if _, err := tx.Exec("DELETE FROM scenes WHERE scope=?", s.Scope); err != nil {
 		t.Fatal(err)
 	}

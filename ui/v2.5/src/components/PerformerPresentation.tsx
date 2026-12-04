@@ -44,8 +44,12 @@ export function PerformerResults({
               <span>
                 <EntityName {...item} classNamePrefix="performer" />
               </span>
-              {item.scene_count != null && (
-                <small>{sceneCount(item.scene_count)}</small>
+              {item.id.startsWith("-") ? (
+                <small>Discovery</small>
+              ) : (
+                item.scene_count != null && (
+                  <small>{sceneCount(item.scene_count)}</small>
+                )
               )}
             </span>
           </button>
@@ -89,7 +93,7 @@ export function PerformerProfile({
               <dd>{performer.gender.toLowerCase().replaceAll("_", " ")}</dd>
             </div>
           )}
-          {performer.scene_count != null && (
+          {!performer.id.startsWith("-") && performer.scene_count != null && (
             <div>
               <dt>Scenes</dt>
               <dd>{performer.scene_count.toLocaleString()}</dd>

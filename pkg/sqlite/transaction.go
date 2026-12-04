@@ -30,6 +30,14 @@ func (db *Database) WithDatabase(ctx context.Context) (context.Context, error) {
 }
 
 func (db *Database) Begin(ctx context.Context, writable bool) (context.Context, error) {
+	if active, scoped := ctx.Value(discoveryKey{}).(bool); scoped {
+		if writable {
+			return nil, errors.New("discovery reads cannot start write transactions")
+		}
+		if active {
+			return ctx, nil
+		}
+	}
 	if tx, _ := getTx(ctx); tx != nil {
 		// log the stack trace so we can see
 		logger.Error(string(debug.Stack()))
@@ -53,6 +61,9 @@ func (db *Database) Begin(ctx context.Context, writable bool) (context.Context, 
 }
 
 func (db *Database) Commit(ctx context.Context) error {
+	if active, _ := ctx.Value(discoveryKey{}).(bool); active {
+		return nil
+	}
 	tx, err := getTx(ctx)
 	if err != nil {
 		return err
@@ -68,6 +79,9 @@ func (db *Database) Commit(ctx context.Context) error {
 }
 
 func (db *Database) Rollback(ctx context.Context) error {
+	if active, _ := ctx.Value(discoveryKey{}).(bool); active {
+		return nil
+	}
 	tx, err := getTx(ctx)
 	if err != nil {
 		return err
