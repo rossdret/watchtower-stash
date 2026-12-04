@@ -23,18 +23,21 @@ CREATE TABLE IF NOT EXISTS directory_keys (
   id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND 2147483647),
   scope TEXT NOT NULL, source TEXT NOT NULL, foreign_id TEXT NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(scope,source,foreign_id));
-CREATE TABLE IF NOT EXISTS directory_runs (
-  token TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL,
-  total INTEGER NOT NULL, next_offset INTEGER NOT NULL DEFAULT 0,
-  state TEXT NOT NULL CHECK(state IN ('draft','active','retired')));
-CREATE UNIQUE INDEX IF NOT EXISTS directory_head ON directory_runs(scope,state) WHERE state IN ('active','draft');
-CREATE INDEX IF NOT EXISTS directory_retired ON directory_runs(state);
 CREATE TABLE IF NOT EXISTS directory_members (
   token TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, disambiguation TEXT,
   gender TEXT, birthdate DATE, birthdate_precision INTEGER, country TEXT, content_hash BLOB NOT NULL, changed_at DATETIME NOT NULL,
   PRIMARY KEY(token,id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS directory_aliases (
   token TEXT NOT NULL, id INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY(token,id,alias)) WITHOUT ROWID;
+`
+
+const publicationSchema = `
+CREATE TABLE IF NOT EXISTS directory_runs (
+  token TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL,
+  total INTEGER NOT NULL, next_offset INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL CHECK(state IN ('draft','active','retired')));
+CREATE UNIQUE INDEX IF NOT EXISTS directory_head ON directory_runs(scope,state) WHERE state IN ('active','draft');
+CREATE INDEX IF NOT EXISTS directory_retired ON directory_runs(state);
 CREATE TABLE IF NOT EXISTS directory_chunks (
   token TEXT NOT NULL, offset INTEGER NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(token,offset)) WITHOUT ROWID;`
 
@@ -193,23 +196,29 @@ func (s Store) directoryWrite(ctx context.Context, fn func(*sql.Tx) (*UploadRece
 		return nil, err
 	}
 	defer finishTransaction(tx, &resultErr)
-	if err := checkSchema(ctx, tx, true); err != nil {
+	schema := publicationSchema + directorySchema
+	if s.workWalls {
+		if err := checkDatabaseSchema(ctx, tx, true, wallAppID, workWallSchema+publicationSchema); err != nil {
+			return nil, err
+		}
+		schema = ""
+	} else if err := checkSchema(ctx, tx, true); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA cache_spill=OFF;"+directorySchema); err != nil {
+	if _, err := tx.ExecContext(ctx, "PRAGMA cache_spill=OFF;"+schema); err != nil {
 		return nil, err
 	}
 	r, err := fn(tx)
 	if err != nil {
 		return nil, err
 	}
-	if err := collectDirectory(ctx, tx); err != nil {
+	if err := s.collectDirectory(ctx, tx); err != nil {
 		return nil, err
 	}
 	return r, tx.Commit()
 }
 
-func collectDirectory(ctx context.Context, tx *sql.Tx) error {
+func (s Store) collectDirectory(ctx context.Context, tx *sql.Tx) error {
 	var token string
 	err := tx.QueryRowContext(ctx, "SELECT token FROM directory_runs WHERE state='retired' ORDER BY rowid LIMIT 1").Scan(&token)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -219,15 +228,23 @@ func collectDirectory(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	// Work stays bounded on activation even if the previous catalog was large.
-	for _, layout := range [][2]string{{"directory_aliases", "(id,alias)"}, {"directory_members", "id"}, {"directory_chunks", "offset"}} {
+	layouts := [][2]string{{"directory_aliases", "(id,alias)"}, {"directory_members", "id"}}
+	if s.workWalls {
+		layouts = [][2]string{{"work_wall_rows", "id"}, {"work_wall_categories", "value"}}
+	}
+	layouts = append(layouts, [2]string{"directory_chunks", "offset"})
+	remaining := []string{}
+	args := []any{token}
+	for _, layout := range layouts {
+		remaining = append(remaining, "NOT EXISTS(SELECT 1 FROM "+layout[0]+" WHERE token=?)")
+		args = append(args, token)
 		fields := strings.Trim(layout[1], "()")
 		query := fmt.Sprintf("DELETE FROM %s WHERE token=? AND %s IN (SELECT %s FROM %s WHERE token=? ORDER BY %s LIMIT 500)", layout[0], layout[1], fields, layout[0], fields)
 		if _, err := tx.ExecContext(ctx, query, token, token); err != nil {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM directory_runs WHERE token=? AND NOT EXISTS(SELECT 1 FROM directory_members WHERE token=?)
-	AND NOT EXISTS(SELECT 1 FROM directory_aliases WHERE token=?) AND NOT EXISTS(SELECT 1 FROM directory_chunks WHERE token=?)`, token, token, token, token)
+	_, err = tx.ExecContext(ctx, "DELETE FROM directory_runs WHERE token=? AND "+strings.Join(remaining, " AND "), args...)
 	return err
 }
 
@@ -235,6 +252,10 @@ func (s Store) BeginDirectory(ctx context.Context, spec DirectorySpec) (*UploadR
 	if !keyPattern.MatchString(spec.Scope) || !keyPattern.MatchString(spec.Revision) || spec.Total < 0 || spec.Total > 2147483647 {
 		return nil, ErrInvalid
 	}
+	return s.beginPublication(ctx, spec)
+}
+
+func (s Store) beginPublication(ctx context.Context, spec DirectorySpec) (*UploadReceipt, error) {
 	return s.directoryWrite(ctx, func(tx *sql.Tx) (*UploadReceipt, error) {
 		r := &UploadReceipt{Revision: spec.Revision}
 		var total int
@@ -285,36 +306,20 @@ func (s Store) AppendDirectory(ctx context.Context, c DirectoryChunk) (*UploadRe
 	if err != nil {
 		return nil, err
 	}
-	digest := sha256.Sum256(wire)
-	return s.directoryWrite(ctx, func(tx *sql.Tx) (*UploadReceipt, error) {
-		r, total, err := directoryReceipt(ctx, tx, c.UploadRef)
-		if err != nil {
-			return nil, err
-		}
-		if c.Offset < r.NextOffset {
-			var previous []byte
-			err = tx.QueryRowContext(ctx, "SELECT digest FROM directory_chunks WHERE token=? AND offset=?", c.UploadID, c.Offset).Scan(&previous)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && !bytes.Equal(previous, digest[:]) {
-				return nil, ErrConflict
-			}
-			return r, err
-		}
-		if r.Complete || c.Offset != r.NextOffset || len(c.Performers) > total-c.Offset {
-			return nil, ErrConflict
-		}
+	return s.appendPublication(ctx, c.UploadRef, c.Offset, len(c.Performers), wire, func(tx *sql.Tx) error {
 		for _, p := range c.Performers {
 			_, err := tx.ExecContext(ctx, "INSERT INTO directory_keys(scope,source,foreign_id) VALUES(?,?,?) ON CONFLICT(scope,source,foreign_id) DO NOTHING", c.Scope, p.Source, p.ForeignID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			var id int
 			if err = tx.QueryRowContext(ctx, "SELECT id FROM directory_keys WHERE scope=? AND source=? AND foreign_id=?", c.Scope, p.Source, p.ForeignID).Scan(&id); err != nil {
-				return nil, err
+				return err
 			}
 			date, precision := discoveryDate(p.Birthdate)
 			encoded, err := json.Marshal(p)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			version := sha256.Sum256(encoded)
 			insert, err := tx.ExecContext(ctx, `INSERT INTO directory_members(token,id,name,disambiguation,gender,birthdate,birthdate_precision,country,content_hash,changed_at)
@@ -323,26 +328,51 @@ func (s Store) AppendDirectory(ctx context.Context, c DirectoryChunk) (*UploadRe
 				WHERE r.scope=? AND r.state='active' AND m.id=? AND m.content_hash=?),CURRENT_TIMESTAMP)) ON CONFLICT(token,id) DO NOTHING`,
 				c.UploadID, id, p.Name, p.Disambiguation, discoveryGender(p.Gender), date, precision, p.Country, version[:], c.Scope, id, version[:])
 			if err != nil {
-				return nil, err
+				return err
 			}
 			n, err := insert.RowsAffected()
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if n != 1 {
-				return nil, ErrInvalid
+				return ErrInvalid
 			}
 			for _, alias := range p.Aliases {
 				if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO directory_aliases(token,id,alias) VALUES(?,?,?)", c.UploadID, id, alias); err != nil {
-					return nil, err
+					return err
 				}
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO directory_chunks(token,offset,digest) VALUES(?,?,?)", c.UploadID, c.Offset, digest[:]); err != nil {
+		return nil
+	})
+}
+
+func (s Store) appendPublication(ctx context.Context, ref UploadRef, offset, count int, wire []byte, insert func(*sql.Tx) error) (*UploadReceipt, error) {
+	digest := sha256.Sum256(wire)
+	return s.directoryWrite(ctx, func(tx *sql.Tx) (*UploadReceipt, error) {
+		r, total, err := directoryReceipt(ctx, tx, ref)
+		if err != nil {
 			return nil, err
 		}
-		r.NextOffset += len(c.Performers)
-		_, err = tx.ExecContext(ctx, "UPDATE directory_runs SET next_offset=? WHERE token=?", r.NextOffset, c.UploadID)
+		if offset < r.NextOffset {
+			var previous []byte
+			err = tx.QueryRowContext(ctx, "SELECT digest FROM directory_chunks WHERE token=? AND offset=?", ref.UploadID, offset).Scan(&previous)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !bytes.Equal(previous, digest[:]) {
+				return nil, ErrConflict
+			}
+			return r, err
+		}
+		if r.Complete || offset != r.NextOffset || count > total-offset {
+			return nil, ErrConflict
+		}
+		if err = insert(tx); err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO directory_chunks(token,offset,digest) VALUES(?,?,?)", ref.UploadID, offset, digest[:]); err != nil {
+			return nil, err
+		}
+		r.NextOffset += count
+		_, err = tx.ExecContext(ctx, "UPDATE directory_runs SET next_offset=? WHERE token=?", r.NextOffset, ref.UploadID)
 		return r, err
 	})
 }
@@ -351,6 +381,10 @@ func (s Store) CommitDirectory(ctx context.Context, ref UploadRef) (*UploadRecei
 	if !ref.valid() {
 		return nil, ErrInvalid
 	}
+	return s.commitPublication(ctx, ref)
+}
+
+func (s Store) commitPublication(ctx context.Context, ref UploadRef) (*UploadReceipt, error) {
 	return s.directoryWrite(ctx, func(tx *sql.Tx) (*UploadReceipt, error) {
 		r, total, err := directoryReceipt(ctx, tx, ref)
 		if err != nil || r.Complete {

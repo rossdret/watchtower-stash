@@ -143,6 +143,7 @@ type MoviePage struct {
 // DatabasePath is the selected Stash database. Only the adjacent sidecar is opened.
 type Store struct {
 	DatabasePath string
+	workWalls    bool
 }
 
 func validCount(c Count) bool {
@@ -219,6 +220,9 @@ func (s Store) open(write bool) (*sql.DB, error) {
 }
 
 func (s Store) SidecarPath() string {
+	if s.workWalls {
+		return s.DatabasePath + ".watchtower-work-walls.sqlite"
+	}
 	return s.DatabasePath + ".watchtower-credits.sqlite"
 }
 
@@ -304,6 +308,10 @@ var sceneLayout = layout{"scenes", "date", ""}
 var movieLayout = layout{"movies", "year", "movie:"}
 
 func checkSchema(ctx context.Context, tx *sql.Tx, write bool) error {
+	return checkDatabaseSchema(ctx, tx, write, applicationID, schema)
+}
+
+func checkDatabaseSchema(ctx context.Context, tx *sql.Tx, write bool, expectedID int, initialSchema string) error {
 	var app, version int
 	if err := tx.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
 		return err
@@ -311,7 +319,7 @@ func checkSchema(ctx context.Context, tx *sql.Tx, write bool) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if app == applicationID && version == 1 {
+	if app == expectedID && version == 1 {
 		return nil
 	}
 	if app == 0 && version == 0 {
@@ -323,11 +331,11 @@ func checkSchema(ctx context.Context, tx *sql.Tx, write bool) error {
 			if !write {
 				return ErrNotFound
 			}
-			_, err := tx.ExecContext(ctx, schema)
+			_, err := tx.ExecContext(ctx, initialSchema)
 			return err
 		}
 	}
-	return errors.New("incompatible performer credits database")
+	return errors.New("incompatible WatchTower sidecar")
 }
 
 // Publish atomically replaces one complete, ordered snapshot. Competing writers
