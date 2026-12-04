@@ -39,6 +39,7 @@ jobs:
       - name: Verify performer scene publication and HTTP access
         run: |
           go test ./pkg/watchtowercredits
+          go test ./pkg/sqlite -run '(?i)watchtowereditorial'
           go test ./internal/api -run '(?i)watchtower'
       - name: Build the Windows engine
         run: |

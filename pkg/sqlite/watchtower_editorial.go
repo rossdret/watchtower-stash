@@ -289,6 +289,14 @@ func (s *customFieldsStore) projectEditorialRevisions(ctx context.Context, ids [
 }
 
 func (db *Database) EditorialRecord(ctx context.Context, record EditorialRecord, protect bool) (EditorialStatus, error) {
+	return db.updateEditorialRecord(ctx, record, protect, false)
+}
+
+func (db *Database) ReleaseEditorialRecord(ctx context.Context, record EditorialRecord) (EditorialStatus, error) {
+	return db.updateEditorialRecord(ctx, record, false, true)
+}
+
+func (db *Database) updateEditorialRecord(ctx context.Context, record EditorialRecord, protect, release bool) (EditorialStatus, error) {
 	table := editorialTable(record.Kind)
 	if table == "" || record.ID <= 0 {
 		return EditorialStatus{}, ErrEditorialRecord
@@ -318,6 +326,21 @@ func (db *Database) EditorialRecord(ctx context.Context, record EditorialRecord,
 		if err != nil || !installed {
 			return err
 		}
+		if release {
+			if _, err = tx.ExecContext(ctx, "DELETE FROM wt_editorial_claims WHERE kind=? AND record_id=?", record.Kind, record.ID); err != nil {
+				return err
+			}
+			if record.Kind == "performer" {
+				var receipts bool
+				if err = tx.GetContext(ctx, &receipts, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='wt_editorial_promotions' AND type='table')"); err != nil {
+					return err
+				}
+				if receipts {
+					_, err = tx.ExecContext(ctx, "DELETE FROM wt_editorial_promotions WHERE performer_id=?", record.ID)
+				}
+			}
+			return err
+		}
 		err = tx.GetContext(ctx, &status.Revision, "SELECT coalesce((SELECT revision FROM wt_editorial_claims WHERE kind=? AND record_id=?),0)", record.Kind, record.ID)
 		status.Protected = status.Revision > 0
 		if err == nil && status.Protected && record.Kind == "performer" {
@@ -332,7 +355,7 @@ func (db *Database) EditorialRecord(ctx context.Context, record EditorialRecord,
 		return err
 	}
 	var err error
-	if protect {
+	if protect || release {
 		err = txn.WithTxn(ctx, db, run)
 	} else {
 		err = txn.WithReadTxn(ctx, db, run)
