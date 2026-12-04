@@ -648,21 +648,32 @@ func (qb *PerformerStore) makeQuery(ctx context.Context, performerFilter *models
 	}
 
 	query := performerRepository.newQuery()
-	distinctIDs(&query, performerTable)
+	scoped, _ := ctx.Value(discoveryKey{}).(bool)
+	names := scoped && discoveryNameQuery(performerFilter, findFilter)
+	if names && (findFilter.Q == nil || *findFilter.Q == "") {
+		selectIDs(&query, performerTable)
+	} else {
+		distinctIDs(&query, performerTable)
+	}
+	if names {
+		query.from = "temp.wt_names AS performers"
+	}
 	filter := filterBuilderFromHandler(ctx, &performerFilterHandler{
 		performerFilter: performerFilter,
 	})
 
 	if q := findFilter.Q; q != nil && *q != "" {
 		alias := "performer_aliases.alias"
-		scoped, _ := ctx.Value(discoveryKey{}).(bool)
-		if scoped && !slices.ContainsFunc(filter.getAllJoins(), func(j join) bool { return j.alias() == performersAliasesTable }) {
+		switch {
+		case names:
+			query.join("temp.wt_aliases", "performer_aliases", "performer_aliases.performer_id = performers.id")
+		case scoped && !slices.ContainsFunc(filter.getAllJoins(), func(j join) bool { return j.alias() == performersAliasesTable }):
 			// Signed IDs make the two joins disjoint. Each uses its physical
 			// index without materializing the entire combined aliases view.
 			query.join("main.performer_aliases", "native_alias", "native_alias.performer_id = performers.id")
 			query.join("wt.directory_aliases", "discovery_alias", "performers.id < 0 AND discovery_alias.id = -performers.id AND discovery_alias.token = (SELECT token FROM wt_state)")
 			alias = "COALESCE(native_alias.alias, discovery_alias.alias)"
-		} else {
+		default:
 			// A structured alias criterion and free text share the same
 			// alias row in Stash, including inside a nested filter.
 			query.join(performersAliasesTable, "", "performer_aliases.performer_id = performers.id")

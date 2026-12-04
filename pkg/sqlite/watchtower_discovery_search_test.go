@@ -24,16 +24,18 @@ func TestWatchTowerDiscoveryFreeTextMatchesNativeAliasRows(t *testing.T) {
 	ctx := context.Background()
 	repo := db.Repository()
 	rows := []watchtowercredits.DiscoveryPerformer{
-		{Name: "Atlas East", Aliases: []string{"Blue Sky", "Slow Red"}},
-		{Name: "Plain Native"},
-		{Name: "Atlas West", Aliases: []string{"Blue Red", "Violet Rain"}, Source: "theporndb", ForeignID: "101"},
-		{Name: "Plain Discovery", Source: "theporndb", ForeignID: "102"},
+		{Name: "Atlas East", Gender: "MALE", Aliases: []string{"Blue Sky", "Slow Red"}},
+		{Name: "Plain Native", Gender: "FEMALE"},
+		{Name: "Atlas West", Gender: "FEMALE", Aliases: []string{"Blue Red", "Violet Rain"}, Source: "theporndb", ForeignID: "101"},
+		{Name: "Plain Discovery", Gender: "MALE", Source: "theporndb", ForeignID: "102"},
 	}
 	var ids []int
 	require.NoError(t, repo.WithTxn(ctx, func(tx context.Context) error {
 		for _, row := range rows {
 			p := models.NewPerformer()
 			p.Name, p.Aliases = row.Name, models.NewRelatedStrings(row.Aliases)
+			gender := models.GenderEnum(row.Gender)
+			p.Gender = &gender
 			if err := db.Performer.Create(tx, &models.CreatePerformerInput{Performer: &p}); err != nil {
 				return err
 			}
@@ -43,13 +45,14 @@ func TestWatchTowerDiscoveryFreeTextMatchesNativeAliasRows(t *testing.T) {
 	}))
 	alias := &models.PerformerFilterType{Aliases: &models.StringCriterionInput{Modifier: models.CriterionModifierEquals, Value: "Violet Rain"}}
 	nested := &models.PerformerFilterType{OperatorFilter: models.OperatorFilter[models.PerformerFilterType]{And: alias}}
+	male := &models.PerformerFilterType{Gender: &models.GenderCriterionInput{Modifier: models.CriterionModifierEquals, Value: models.GenderEnumMale}}
 	type search struct {
 		text   string
 		filter *models.PerformerFilterType
 	}
 	samples := []search{{text: "Atlas Blue"}, {text: "Blue Slow"}, {text: `"Blue Red" OR "Blue Sky"`},
 		{text: `Atlas -"Violet Rain"`}, {text: "-Blue"}, {text: "Plain"}, {text: "East Red"}, {text: "West Sky"},
-		{text: "Absent"}, {text: "Blue", filter: nested}, {text: "Plain", filter: alias}}
+		{text: "Absent"}, {text: "Blue", filter: nested}, {text: "Plain", filter: alias}, {filter: male}, {text: "Plain", filter: male}}
 	query := func(c context.Context, sample search) map[string]int {
 		t.Helper()
 		found := map[string]int{}
