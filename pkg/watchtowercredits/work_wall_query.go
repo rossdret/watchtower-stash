@@ -518,8 +518,8 @@ func (s Store) WorkWallPage(ctx context.Context, kind string, q WorkWallQuery) (
 	}
 	offset := (q.Page - 1) * q.PerPage
 	if offset < page.Total {
-		args := append(where.args, q.PerPage, offset)
-		rows, err := tx.QueryContext(ctx, "SELECT (SELECT card FROM work_wall_cards c WHERE c.token=w.token AND c.id=w.id)"+from+" ORDER BY "+order+" LIMIT ? OFFSET ?", args...)
+		where.args = append(where.args, q.PerPage, offset)
+		rows, err := tx.QueryContext(ctx, "SELECT (SELECT card FROM work_wall_cards c WHERE c.token=w.token AND c.id=w.id)"+from+" ORDER BY "+order+" LIMIT ? OFFSET ?", where.args...)
 		if err != nil {
 			return nil, err
 		}
