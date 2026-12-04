@@ -14,7 +14,10 @@ interface IDeletionEntity {
 
 type DestroyMutation = (input: {
   ids: string[];
-}) => [(options?: { context: typeof manualEditorial }) => Promise<FetchResult>, {}];
+}) => [
+  (options?: { context: typeof manualEditorial }) => Promise<FetchResult>,
+  {}
+];
 
 interface IDeleteEntityDialogProps {
   selected: IDeletionEntity[];

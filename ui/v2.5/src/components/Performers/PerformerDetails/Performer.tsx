@@ -357,7 +357,10 @@ const PerformerPage: React.FC<IProps> = PatchComponent(
 
     async function onDelete() {
       try {
-        await deletePerformer({ context: manualEditorial, variables: { id: performer.id } });
+        await deletePerformer({
+          context: manualEditorial,
+          variables: { id: performer.id },
+        });
       } catch (e) {
         Toast.error(e);
         return;

@@ -124,7 +124,10 @@ export const EditScenesDialog: React.FC<IListOperationProps> = (
   async function onSave() {
     setIsUpdating(true);
     try {
-      await updateScenes({ context: manualEditorial, variables: { input: getSceneInput() } });
+      await updateScenes({
+        context: manualEditorial,
+        variables: { input: getSceneInput() },
+      });
       Toast.success(
         intl.formatMessage(
           { id: "toast.updated_entity" },

@@ -33,14 +33,14 @@ type EditorialRecord struct {
 }
 
 type editorialOwner struct {
-	kind, table, columns string
+	kind, table, columns, operational string
 }
 
 var editorialOwners = []editorialOwner{
-	{"scene", "scenes", "title,details,date,date_precision,rating,studio_id,organized,code,director,cover_blob"},
-	{"performer", "performers", "name,disambiguation,gender,birthdate,birthdate_precision,ethnicity,country,eye_color,height,measurements,fake_tits,tattoos,piercings,favorite,details,death_date,death_date_precision,hair_color,weight,rating,ignore_auto_tag,penis_length,circumcised,career_start,career_start_precision,career_end,career_end_precision,image_blob"},
-	{"group", "groups", "name,aliases,duration,date,date_precision,rating,studio_id,director,description,front_image_blob,back_image_blob"},
-	{"studio", "studios", "name,parent_id,details,rating,ignore_auto_tag,image_blob,favorite,organized"},
+	{"scene", "scenes", "title,details,date,date_precision,studio_id,code,director,cover_blob", "resume_time,play_duration,rating,organized"},
+	{"performer", "performers", "name,disambiguation,gender,birthdate,birthdate_precision,ethnicity,country,eye_color,height,measurements,fake_tits,tattoos,piercings,details,death_date,death_date_precision,hair_color,weight,penis_length,circumcised,career_start,career_start_precision,career_end,career_end_precision,image_blob", "rating,favorite,ignore_auto_tag"},
+	{"group", "groups", "name,aliases,duration,date,date_precision,studio_id,director,description,front_image_blob,back_image_blob", "rating"},
+	{"studio", "studios", "name,parent_id,details,image_blob", "rating,favorite,ignore_auto_tag,organized"},
 }
 
 func editorialTable(kind string) string {
@@ -89,12 +89,15 @@ CREATE TABLE wt_editorial_manual(kind TEXT PRIMARY KEY,permit INTEGER NOT NULL D
 			changed = append(changed, "OLD."+col+" IS NOT NEW."+col)
 		}
 		condition := automated + " AND " + claimed(o.kind, "OLD.id")
-		block := "SELECT RAISE(IGNORE)"
-		if o.kind == "scene" {
-			// An importer can issue a full row UPDATE containing both metadata
-			// and playback state. Keep the latter in the same transaction.
-			block = "UPDATE scenes SET resume_time=NEW.resume_time,play_duration=NEW.play_duration WHERE id=OLD.id AND (resume_time IS NOT NEW.resume_time OR play_duration IS NOT NEW.play_duration); " + block
+		// Importers may submit full row updates. Keep mutable preferences
+		// and playback activity even when that same statement proposes a
+		// conflicting title, date, photo or other protected field.
+		var assignments, operationalChanges []string
+		for _, col := range strings.Split(o.operational, ",") {
+			assignments = append(assignments, col+"=NEW."+col)
+			operationalChanges = append(operationalChanges, "OLD."+col+" IS NOT NEW."+col)
 		}
+		block := "UPDATE " + o.table + " SET " + strings.Join(assignments, ",") + ",updated_at=NEW.updated_at WHERE id=OLD.id AND (" + strings.Join(operationalChanges, " OR ") + "); SELECT RAISE(IGNORE)"
 		event := "UPDATE OF " + o.columns
 		trigger(o.kind+"_update", "BEFORE", event, o.table, condition+" AND ("+strings.Join(changed, " OR ")+")", block)
 		trigger(o.kind+"_protect", "AFTER", event, o.table, human(o.kind), claim(o.kind, "NEW.id"))

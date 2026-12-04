@@ -130,12 +130,20 @@ func TestWatchTowerEditorialProfileArtworkAndCastAreIndependentlyOwned(t *testin
 	}
 	require.NoError(t, run(ctx, `INSERT INTO scenes(id,title,created_at,updated_at) VALUES(1,'Work',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
         INSERT INTO blobs(checksum,blob) VALUES('a',X'01'),('b',X'02');`))
+	require.NoError(t, run(ctx, "INSERT INTO performers(id,name,created_at,updated_at) VALUES(2,'Uncurated',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"))
+	require.NoError(t, run(WithEditorialIntent(ctx, "performer"), "UPDATE performers SET favorite=1,rating=80 WHERE id=2"))
+	onlyPreference, err := db.EditorialRecord(ctx, EditorialRecord{"performer", 2}, false)
+	require.NoError(t, err)
+	require.False(t, onlyPreference.Protected)
 	require.NoError(t, run(WithEditorialIntent(ctx, "performer"), `INSERT INTO performers(id,name,image_blob,created_at,updated_at) VALUES(1,'Curated','a',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
         INSERT INTO performer_aliases VALUES(1,'Alias'); INSERT INTO performer_custom_fields VALUES(1,'Biography','Personal edit')`))
-	require.NoError(t, run(ctx, `UPDATE performers SET name='Imported',image_blob='b' WHERE id=1;
+	require.NoError(t, run(ctx, `UPDATE performers SET name='Imported',image_blob='b',favorite=1,rating=90 WHERE id=1;
         DELETE FROM performer_aliases WHERE performer_id=1; INSERT INTO performer_aliases VALUES(1,'New');
         UPDATE performer_custom_fields SET value='Changed'; INSERT INTO performers_scenes VALUES(1,1)`))
 	check("SELECT name||image_blob FROM performers WHERE id=1", "Curateda")
+	check("SELECT favorite||':'||rating FROM performers WHERE id=1", "1:90")
+	require.NoError(t, run(ctx, "UPDATE performers SET favorite=0,rating=60 WHERE id=1"))
+	check("SELECT favorite||':'||rating FROM performers WHERE id=1", "0:60")
 	check("SELECT group_concat(alias) FROM performer_aliases", "Alias")
 	check("SELECT value FROM performer_custom_fields", "Personal edit")
 	check("SELECT count(*) FROM performers_scenes", "1")

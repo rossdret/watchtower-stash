@@ -156,7 +156,10 @@ export const EditGroupsDialog: React.FC<IListOperationProps> = (
   async function onSave() {
     setIsUpdating(true);
     try {
-      await updateGroups({ context: manualEditorial, variables: { input: getGroupInput() } });
+      await updateGroups({
+        context: manualEditorial,
+        variables: { input: getGroupInput() },
+      });
       Toast.success(
         intl.formatMessage(
           { id: "toast.updated_entity" },

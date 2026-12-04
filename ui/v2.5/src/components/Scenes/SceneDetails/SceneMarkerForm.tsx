@@ -174,7 +174,10 @@ export const SceneMarkerForm: React.FC<ISceneMarkerForm> = ({
     if (isNew) return;
 
     try {
-      await sceneMarkerDestroy({ context: manualEditorial, variables: { id: marker.id } });
+      await sceneMarkerDestroy({
+        context: manualEditorial,
+        variables: { id: marker.id },
+      });
     } catch (e) {
       Toast.error(e);
     } finally {
