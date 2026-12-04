@@ -66,6 +66,8 @@ jobs:
     - name: Build UI
       # skip UI build for pull requests if UI is unchanged (UI was cached)
       if: ${{ github.event_name != 'pull_request' || steps.cache-ui.outputs.cache-hit != 'true' }}
+      env:
+        NODE_OPTIONS: --max-old-space-size=8192
       run: make ui
 
     # Bundle generated Go files + UI build for downstream jobs (test + build)
