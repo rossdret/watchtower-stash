@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -235,5 +236,92 @@ func TestInvalidInputCannotStartAPublication(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"id":"2","title":"Scene","source_status":"provider","in_library":false}`), &item); err != nil || item.ID != "2" || item.InLibrary {
 		t.Fatalf("valid explicit false membership: %+v, %v", item, err)
+	}
+}
+
+func movieCredits() MovieSnapshot {
+	year := 2022
+	return MovieSnapshot{
+		Scope: strings.Repeat("1", 64), Revision: strings.Repeat("a", 64),
+		Coverage: Coverage{DiscoveryStatus: "ready", Movies: MovieCount{Count: Count{Total: 2, InLibrary: 1}, TotalVerified: true}},
+		Movies: []Movie{
+			{MovieID: "movie:" + strings.Repeat("2", 64), Title: "Missing feature", SourceStatus: "missing"},
+			{MovieID: "movie:" + strings.Repeat("3", 64), Title: "Owned feature", Year: &year, SourceStatus: "provider", SourceLabel: "IPTV", InLibrary: true},
+		},
+	}
+}
+
+func TestMoviePublicationCoexistsWithV1ScenesAndPreservesMovieIDs(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	scenes := credits()
+	writeOK(t, store, scenes)
+	films := movieCredits() // Deliberately identical scope and revision to the older scene publication.
+	if _, err := store.ReadMovies(ctx, films.Scope, true, 24, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing movie snapshot on scene-only library: %v", err)
+	}
+	if err := store.PublishMovies(ctx, films); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.ReadMovies(ctx, films.Scope, true, 1, 0)
+	if err != nil || page.Total != 2 || !page.HasMore || !reflect.DeepEqual(page.Movies, films.Movies[:1]) || page.Coverage != films.Coverage {
+		t.Fatalf("first movie page: %+v, %v", page, err)
+	}
+	page, err = store.ReadMovies(ctx, films.Scope, false, 1, 0)
+	if err != nil || page.Total != 1 || page.HasMore || !reflect.DeepEqual(page.Movies, films.Movies[1:]) {
+		t.Fatalf("library movie page: %+v, %v", page, err)
+	}
+	next := movieCredits()
+	next.ExpectedRevision, next.Revision = films.Revision, strings.Repeat("b", 64)
+	next.Movies[0].SourceStatus, next.Movies[0].InLibrary = "local", true
+	next.Coverage.Movies.InLibrary++
+	if err := store.PublishMovies(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PublishMovies(ctx, next); err != nil {
+		t.Fatalf("retried movie receipt: %v", err)
+	}
+	if err := store.PublishMovies(ctx, films); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale movie write: %v", err)
+	}
+	changed := next
+	changed.Movies = slices.Clone(next.Movies)
+	changed.Movies[0].Title = "Unacknowledged title"
+	if err := store.PublishMovies(ctx, changed); !errors.Is(err, ErrConflict) {
+		t.Fatalf("same-revision content conflict: %v", err)
+	}
+	page, err = store.ReadMovies(ctx, films.Scope, false, 24, 0)
+	if err != nil || page.Total != 2 || page.Revision != next.Revision || !reflect.DeepEqual(page.Movies, next.Movies) {
+		t.Fatalf("imported movie was not published exactly once: %+v, %v", page, err)
+	}
+	writeOK(t, store, scenes)
+	if p := readPage(t, store, scenes.Scope, true, 24, 0); !slices.Equal(p.Scenes, scenes.Scenes) {
+		t.Fatal("movie publication modified existing scenes")
+	}
+}
+
+func TestInvalidMovieSnapshotNeverCreatesSidecar(t *testing.T) {
+	store := testStore(t)
+	badYear := 2201
+	for _, invalid := range []func(*MovieSnapshot){
+		func(s *MovieSnapshot) { s.Movies[0].MovieID = "42" },
+		func(s *MovieSnapshot) { s.Movies[0].MovieID = "movie:" + strings.Repeat("A", 64) },
+		func(s *MovieSnapshot) { s.Movies[0].MovieID = strings.Repeat("1", 64) },
+		func(s *MovieSnapshot) { s.Movies[1].MovieID = s.Movies[0].MovieID },
+		func(s *MovieSnapshot) { s.Movies[0].Year = &badYear },
+		func(s *MovieSnapshot) { s.Movies = nil },
+	} {
+		s := movieCredits()
+		invalid(&s)
+		if err := store.PublishMovies(context.Background(), s); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid movie snapshot was accepted: %v", err)
+		}
+	}
+	var m Movie
+	if err := json.Unmarshal([]byte(`{"movie_id":"movie:invalid","title":"Movie"}`), &m); err == nil {
+		t.Fatal("missing movie membership flag was accepted")
+	}
+	if files, err := os.ReadDir(filepath.Dir(store.DatabasePath)); err != nil || len(files) != 1 {
+		t.Fatalf("invalid movie wrote a sidecar: %v, %v", files, err)
 	}
 }
