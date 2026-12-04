@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -360,7 +361,7 @@ func (w *wallWhere) scalar(key string, spec any) error {
 	return nil
 }
 
-func wallOrder(kind, key, direction string) (string, error) {
+func wallOrder(kind, key, direction string, reverse bool) (string, error) {
 	if direction == "" {
 		direction = "ASC"
 	}
@@ -376,6 +377,9 @@ func wallOrder(kind, key, direction string) (string, error) {
 	}
 	if kind == "movies" {
 		switch key {
+		case "artwork":
+			// WatchTower's artwork-first order always puts rank zero first.
+			direction = "ASC"
 		case "title_desc":
 			key = "title"
 			direction = "DESC"
@@ -404,16 +408,31 @@ func wallOrder(kind, key, direction string) (string, error) {
 	if col == "" {
 		return "", ErrInvalid
 	}
-	order := col + " " + direction + " NULLS LAST"
+	boundDirection := func(d string) string {
+		if !reverse {
+			return d
+		}
+		if d == "DESC" {
+			return "ASC"
+		}
+		return "DESC"
+	}
+	primary := boundDirection(direction)
+	tie := boundDirection("ASC")
+	nulls := " NULLS LAST"
+	if reverse {
+		nulls = " NULLS FIRST"
+	}
+	order := col + " " + primary + nulls
 	if key == "library" {
-		order += ", title_key " + direction
+		order += ", title_key " + primary
 	} else if col != "title_key" && kind == "movies" {
-		order += ", title_key"
+		order += ", title_key " + tie
 	}
 	if kind == "scenes" {
-		order += ", length(id)"
+		order += ", length(id) " + tie
 	}
-	return order + ", id", nil
+	return order + ", id " + tie, nil
 }
 
 func (s Store) WorkWallPage(ctx context.Context, kind string, q WorkWallQuery) (_ *WorkWallPage, resultErr error) {
@@ -422,7 +441,7 @@ func (s Store) WorkWallPage(ctx context.Context, kind string, q WorkWallQuery) (
 		int64(q.Page)*int64(q.PerPage) > 2147483647 || len(q.Context.Filters) > 64 {
 		return nil, ErrInvalid
 	}
-	order, err := wallOrder(kind, q.Sort, q.Direction)
+	order, err := wallOrder(kind, q.Sort, q.Direction, false)
 	if err != nil {
 		return nil, err
 	}
@@ -470,25 +489,24 @@ func (s Store) WorkWallPage(ctx context.Context, kind string, q WorkWallQuery) (
 	}
 	from := " FROM work_wall_rows w WHERE " + where.sql()
 	catalogSize := page.Total
+	facetOnly := len(q.Criteria) == 0
+	for k := range q.Context.Filters {
+		switch k {
+		case "availability", "compact", "scenes_only", "include_unmatched":
+		default:
+			facetOnly = false
+		}
+	}
 	if term != "" {
 		match := wallMatch(token, term)
-		facetOnly := len(q.Criteria) == 0
-		for k, v := range q.Context.Filters {
-			switch k {
-			case "availability":
-				availability, _ := v.(string) // validated by filters
-				switch availability {
-				case "local", "provider":
-					match += " a" + availability
-				case "owned":
-					match += " owned"
-				case "duplicate", "missing":
-					match += " s" + availability
-				}
-			case "compact", "scenes_only", "include_unmatched":
-			default:
-				facetOnly = false
-			}
+		availability, _ := q.Context.Filters["availability"].(string)
+		switch availability {
+		case "local", "provider":
+			match += " a" + availability
+		case "owned":
+			match += " owned"
+		case "missing", "duplicate":
+			match += " s" + availability
 		}
 		if kind == "movies" && q.Context.Filters["include_unmatched"] != true {
 			match += " visible"
@@ -512,13 +530,40 @@ func (s Store) WorkWallPage(ctx context.Context, kind string, q WorkWallQuery) (
 			where.args = append([]any{match}, where.args...)
 		}
 	} else if len(where.clauses) > 1 {
-		if err := tx.QueryRowContext(ctx, "SELECT count(*)"+from, where.args...).Scan(&page.Total); err != nil {
+		countSQL := "SELECT count(*)" + from
+		if facetOnly {
+			var present bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='work_wall_counts')").Scan(&present); err != nil {
+				return nil, err
+			}
+			if present {
+				var counted int
+				if err := tx.QueryRowContext(ctx, "SELECT coalesce(sum(amount),0) FROM work_wall_counts WHERE token=?", token).Scan(&counted); err != nil {
+					return nil, err
+				}
+				if counted == catalogSize {
+					countSQL = "SELECT coalesce(sum(amount),0) FROM work_wall_counts WHERE " + where.sql()
+				}
+			}
+		}
+		if err := tx.QueryRowContext(ctx, countSQL, where.args...).Scan(&page.Total); err != nil {
 			return nil, err
 		}
 	}
 	offset := (q.Page - 1) * q.PerPage
 	if offset < page.Total {
-		where.args = append(where.args, q.PerPage, offset)
+		limit := min(q.PerPage, page.Total-offset)
+		fromEnd := page.Total - offset - limit
+		reverse := fromEnd < offset
+		skip := offset
+		if reverse {
+			order, err = wallOrder(kind, q.Sort, q.Direction, true)
+			if err != nil {
+				return nil, err
+			}
+			skip = fromEnd
+		}
+		where.args = append(where.args, limit, skip)
 		rows, err := tx.QueryContext(ctx, "SELECT (SELECT card FROM work_wall_cards c WHERE c.token=w.token AND c.id=w.id)"+from+" ORDER BY "+order+" LIMIT ? OFFSET ?", where.args...)
 		if err != nil {
 			return nil, err
@@ -537,6 +582,9 @@ func (s Store) WorkWallPage(ctx context.Context, kind string, q WorkWallQuery) (
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
+		}
+		if reverse {
+			slices.Reverse(page.Items)
 		}
 	}
 	page.HasMore = offset+len(page.Items) < page.Total

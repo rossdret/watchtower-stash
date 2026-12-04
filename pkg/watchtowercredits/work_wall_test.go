@@ -2,6 +2,8 @@ package watchtowercredits
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -285,6 +287,105 @@ func TestWorkWallRefreshWhileBrowsing(t *testing.T) {
 	}
 }
 
+func checkWorkWallPlan(t *testing.T, db *sql.DB, where, order, token string) {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), "EXPLAIN QUERY PLAN SELECT id FROM work_wall_rows WHERE "+where+" ORDER BY "+order+" LIMIT 24", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var plan string
+		if err := rows.Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plan, "TEMP B-TREE") {
+			t.Fatalf("whole-wall sort for %s: %s", order, plan)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestWorkWallFirstAndLastPageIndexes(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	scope := strings.Repeat("b", 64)
+	for _, kind := range []string{"scenes", "movies"} {
+		ref := wallRef(t, s, kind, DirectorySpec{Scope: scope, Revision: strings.Repeat("f", 64), Total: 17})
+		rows := make([]WorkWallRow, 17)
+		for i := range rows {
+			id := fmt.Sprint(i + 1)
+			if kind == "movies" {
+				id = fmt.Sprintf("movie:%064x", i+1)
+			}
+			row := wallFixture(id, fmt.Sprintf("Title %d", i/2), "missing")
+			rank := i % 3
+			row.ArtworkRank = &rank
+			row.MatchExhausted = i%5 == 0
+			rows[i] = row
+		}
+		if _, err := s.AppendWorkWall(ctx, kind, ref, 0, rows); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CommitWorkWall(ctx, kind, ref); err != nil {
+			t.Fatal(err)
+		}
+		for _, direction := range []string{"ASC", "DESC"} {
+			q := wallRequest(scope)
+			q.Sort = "title"
+			q.Direction = direction
+			if kind == "movies" {
+				q.Sort = "artwork"
+			}
+			full, err := s.WorkWallPage(ctx, kind, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "movies" && (full.Total != 13 || *full.Items[0].ArtworkRank != 0) {
+				t.Fatal("incorrect visible count or artwork-first rank")
+			}
+			q.PerPage = 4
+			var ids []string
+			for q.Page = 1; q.Page <= (full.Total+q.PerPage-1)/q.PerPage; q.Page++ {
+				page, err := s.WorkWallPage(ctx, kind, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, wallIDs(page)...)
+			}
+			if !reflect.DeepEqual(ids, wallIDs(full)) {
+				t.Fatal("reversing a deep page changed membership or ties")
+			}
+			reader := s
+			reader.workWalls = true
+			db, err := reader.open(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, reverse := range []bool{false, true} {
+				order, err := wallOrder(kind, q.Sort, direction, reverse)
+				if err != nil {
+					t.Fatal(err)
+				}
+				clauses := []string{"token=?"}
+				if kind == "movies" {
+					clauses = append(clauses, "token=? AND exhausted=0")
+				}
+				for _, where := range clauses {
+					checkWorkWallPlan(t, db, where, order, ref.UploadID)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func BenchmarkWorkWallRead(b *testing.B) {
 	ctx := context.Background()
 	path := filepath.Join(b.TempDir(), "fixture.sqlite")
@@ -306,12 +407,21 @@ func BenchmarkWorkWallRead(b *testing.B) {
 				n := start + i + 1
 				id := fmt.Sprint(n)
 				if kind == "movies" {
-					id = fmt.Sprintf("movie:%064x", n)
+					id = fmt.Sprintf("movie:%x", sha256.Sum256([]byte(fmt.Sprintf("%06d", n))))
 				}
-				r := wallFixture(id, fmt.Sprintf("Fixture title %05d", n), []string{"provider", "missing", "local", "duplicate"}[n%4])
+				status := "local"
+				if (n-1)%5 == 0 {
+					status = "missing"
+				} else if (n-1)%7 == 0 {
+					status = "provider"
+				}
+				r := wallFixture(id, fmt.Sprintf("Fixture title %06d", n), status)
+				if n <= 2 {
+					r.Title = "Needle edition"
+				}
 				r.SearchAliases = []string{fmt.Sprintf("Alternative release name %05d", n)}
 				r.Performers = []WorkWallReference{{ID: "1", Name: fmt.Sprintf("Fixture Performer %02d", n%100)}}
-				rank := n % 7
+				rank := 4
 				r.ArtworkRank = &rank
 				chunk[i] = r
 			}
@@ -322,17 +432,31 @@ func BenchmarkWorkWallRead(b *testing.B) {
 		if _, err := s.CommitWorkWall(ctx, kind, ref); err != nil {
 			b.Fatal(err)
 		}
-		for _, mode := range []string{"open", "search", "missing", "search_missing", "broad", "broad_missing"} {
+		for _, mode := range []string{"open", "search", "missing", "search_missing", "broad", "broad_missing", "last", "open_desc", "last_desc", "open_visible_all", "last_visible_all"} {
 			b.Run(kind+"/"+mode, func(b *testing.B) {
 				q := wallRequest(scope)
+				q.PerPage = 30
+				q.Direction = "ASC"
+				q.Sort = "title"
+				q.Context.Filters = map[string]any{}
+				if kind == "movies" {
+					q.Sort = "artwork"
+					q.Context.Filters["include_unmatched"] = strings.Contains(mode, "visible_all")
+				}
+				if strings.Contains(mode, "desc") {
+					q.Direction = "DESC"
+				}
+				if strings.Contains(mode, "last") {
+					q.Page = (total + q.PerPage - 1) / q.PerPage
+				}
 				if strings.Contains(mode, "search") {
-					q.Q = "name 015"
+					q.Q = "Needle edition"
 				}
 				if strings.Contains(mode, "broad") {
 					q.Q = "r"
 				}
 				if strings.Contains(mode, "missing") {
-					q.Context.Filters = map[string]any{"availability": "missing"}
+					q.Context.Filters["availability"] = "missing"
 				}
 				for i := 0; i < b.N; i++ {
 					p, err := s.WorkWallPage(ctx, kind, q)

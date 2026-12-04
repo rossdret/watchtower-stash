@@ -201,7 +201,7 @@ func (s Store) directoryWrite(ctx context.Context, fn func(*sql.Tx) (*UploadRece
 		if err := checkDatabaseSchema(ctx, tx, true, wallAppID, workWallSchema+publicationSchema); err != nil {
 			return nil, err
 		}
-		schema = ""
+		schema = workWallPageIndexes
 	} else if err := checkSchema(ctx, tx, true); err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func (s Store) collectDirectory(ctx context.Context, tx *sql.Tx) error {
 	// Work stays bounded on activation even if the previous catalog was large.
 	layouts := [][2]string{{"directory_aliases", "(id,alias)"}, {"directory_members", "id"}}
 	if s.workWalls {
-		layouts = [][2]string{{"work_wall_rows", "id"}, {"work_wall_categories", "value"}}
+		layouts = [][2]string{{"work_wall_rows", "id"}, {"work_wall_categories", "value"}, {"work_wall_counts", "(status,exhausted)"}}
 	}
 	layouts = append(layouts, [2]string{"directory_chunks", "offset"})
 	remaining := []string{}

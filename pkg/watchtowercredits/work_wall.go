@@ -51,6 +51,15 @@ CREATE TABLE work_wall_categories(token TEXT NOT NULL,value TEXT NOT NULL,name T
   PRIMARY KEY(token,value)) WITHOUT ROWID;
 `
 
+// Added on a publication write. An earlier pilot file can keep serving its
+// active generation until a full refresh supplies the aggregate counts.
+const workWallPageIndexes = `
+CREATE TABLE IF NOT EXISTS work_wall_counts(token TEXT NOT NULL,status TEXT NOT NULL,
+  exhausted INTEGER NOT NULL,amount INTEGER NOT NULL,PRIMARY KEY(token,status,exhausted)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS wall_scene_title_desc ON work_wall_rows(token,title_key DESC,length(id),id);
+CREATE INDEX IF NOT EXISTS wall_scene_source_desc ON work_wall_rows(token,status,title_key DESC,length(id),id);
+CREATE INDEX IF NOT EXISTS wall_title_desc ON work_wall_rows(token,title_key DESC,id);`
+
 type WorkWallReference struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name"`
@@ -177,8 +186,20 @@ func (s Store) AppendWorkWall(ctx context.Context, kind string, ref UploadRef, o
 	s.workWalls = true
 	ref.Scope = kind + ":" + ref.Scope
 	return s.appendPublication(ctx, ref, offset, len(works), wire, func(tx *sql.Tx) error {
+		type bucket struct {
+			status    string
+			exhausted bool
+		}
+		counts := map[bucket]int{}
 		for _, r := range works {
 			if err := insertWorkWallRow(ctx, tx, ref.UploadID, r); err != nil {
+				return err
+			}
+			counts[bucket{r.SourceStatus, r.MatchExhausted}]++
+		}
+		for key, count := range counts {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO work_wall_counts(token,status,exhausted,amount) VALUES(?,?,?,?)
+                ON CONFLICT(token,status,exhausted) DO UPDATE SET amount=amount+excluded.amount`, ref.UploadID, key.status, key.exhausted, count); err != nil {
 				return err
 			}
 		}
