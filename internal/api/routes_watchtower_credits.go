@@ -19,7 +19,10 @@ import (
 
 const watchtowerCreditsEndpoint = "/watchtower/performer-scenes"
 const watchtowerMovieCreditsEndpoint = "/watchtower/performer-movies"
+const watchtowerCreditsUploadEndpoint = watchtowerCreditsEndpoint + "/upload"
+const watchtowerMovieCreditsUploadEndpoint = watchtowerMovieCreditsEndpoint + "/upload"
 const maxCreditsBody = 32 << 20
+const maxCreditChunkBody = 2 << 20
 
 var creditScope = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -30,7 +33,8 @@ func watchtowerCreditsAccess(apiKey func() string) func(http.Handler) http.Handl
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := strings.TrimRight(r.URL.Path, "/")
-			if path == watchtowerCreditsEndpoint || path == watchtowerMovieCreditsEndpoint {
+			switch path {
+			case watchtowerCreditsEndpoint, watchtowerMovieCreditsEndpoint, watchtowerCreditsUploadEndpoint, watchtowerMovieCreditsUploadEndpoint:
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("X-WatchTower-Credits", "1")
 				keys := r.Header.Values(session.ApiKeyHeader)
@@ -39,6 +43,7 @@ func watchtowerCreditsAccess(apiKey func() string) func(http.Handler) http.Handl
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
+				w.Header().Set("X-WatchTower-Credit-Chunks", "1")
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -47,7 +52,24 @@ func watchtowerCreditsAccess(apiKey func() string) func(http.Handler) http.Handl
 
 func watchtowerCreditsHandler(databasePath func() string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodPut {
+		endpoint := strings.TrimRight(r.URL.Path, "/")
+		upload := endpoint == watchtowerCreditsUploadEndpoint || endpoint == watchtowerMovieCreditsUploadEndpoint
+		if upload {
+			if r.URL.RawQuery != "" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			switch r.Method {
+			case http.MethodHead:
+				w.WriteHeader(http.StatusNoContent)
+				return
+			case http.MethodPost, http.MethodPut, http.MethodPatch:
+			default:
+				w.Header().Set("Allow", "HEAD, POST, PUT, PATCH")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+		} else if r.Method != http.MethodGet && r.Method != http.MethodPut {
 			w.Header().Set("Allow", "GET, PUT")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -63,7 +85,11 @@ func watchtowerCreditsHandler(databasePath func() string) http.HandlerFunc {
 			return
 		}
 		store := watchtowercredits.Store{DatabasePath: absolute}
-		movies := strings.TrimRight(r.URL.Path, "/") == watchtowerMovieCreditsEndpoint
+		movies := endpoint == watchtowerMovieCreditsEndpoint || endpoint == watchtowerMovieCreditsUploadEndpoint
+		if upload {
+			uploadWatchtowerCredits(w, r, &store, movies)
+			return
+		}
 		if r.Method == http.MethodPut {
 			publishWatchtowerCredits(w, r, &store, movies)
 			return
@@ -113,7 +139,7 @@ func creditPageQuery(raw string) (scope string, missing bool, limit, offset int,
 			}
 		case "offset":
 			offset, err = strconv.Atoi(v[0])
-			if err != nil || offset < 0 || offset > 500000 {
+			if err != nil || offset < 0 || offset > 2_147_483_646 {
 				return
 			}
 		default:
@@ -129,31 +155,48 @@ func publishWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *wat
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		w.WriteHeader(http.StatusUnsupportedMediaType)
-		return
-	}
-	if r.ContentLength > maxCreditsBody {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		return
-	}
-	body := http.MaxBytesReader(w, r.Body, maxCreditsBody)
-	defer body.Close()
-	dec := json.NewDecoder(body)
-	dec.DisallowUnknownFields()
 	var scenes watchtowercredits.Snapshot
 	var films watchtowercredits.MovieSnapshot
 	var snapshot any = &scenes
 	if movies {
 		snapshot = &films
 	}
-	if err = dec.Decode(snapshot); err == nil {
+	if !decodeCreditsBody(w, r, snapshot, maxCreditsBody) {
+		return
+	}
+	var err error
+	if movies {
+		err = store.PublishMovies(r.Context(), films)
+	} else {
+		err = store.Publish(r.Context(), scenes)
+	}
+	if err != nil {
+		w.WriteHeader(creditsStatus(err))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func decodeCreditsBody(w http.ResponseWriter, r *http.Request, target any, maxSize int64) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return false
+	}
+	if r.ContentLength > maxSize {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return false
+	}
+	body := http.MaxBytesReader(w, r.Body, maxSize)
+	defer body.Close()
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err = dec.Decode(target); err == nil {
 		var extra json.RawMessage
 		switch err = dec.Decode(&extra); err {
 		case nil:
 			w.WriteHeader(http.StatusUnprocessableEntity)
-			return
+			return false
 		case io.EOF:
 			err = nil
 		}
@@ -165,18 +208,82 @@ func publishWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *wat
 		} else {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 		}
-		return
+		return false
 	}
+	return true
+}
+
+func uploadWatchtowerCredits(w http.ResponseWriter, r *http.Request, store *watchtowercredits.Store, movies bool) {
+	kind := "scenes"
 	if movies {
-		err = store.PublishMovies(r.Context(), films)
-	} else {
-		err = store.Publish(r.Context(), scenes)
+		kind = "movies"
+	}
+	var receipt *watchtowercredits.UploadReceipt
+	var err error
+	switch r.Method {
+	case http.MethodPost:
+		var manifest struct {
+			watchtowercredits.UploadSpec
+			Total            *int    `json:"total"`
+			ExpectedRevision *string `json:"expected_revision"`
+		}
+		if !decodeCreditsBody(w, r, &manifest, maxCreditChunkBody) {
+			return
+		}
+		if manifest.Total == nil || manifest.ExpectedRevision == nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		manifest.UploadSpec.Total = *manifest.Total
+		manifest.UploadSpec.ExpectedRevision = *manifest.ExpectedRevision
+		receipt, err = store.BeginUpload(r.Context(), kind, manifest.UploadSpec)
+	case http.MethodPut:
+		type chunkPosition struct {
+			watchtowercredits.UploadRef
+			Offset *int `json:"offset"`
+		}
+		var scenes struct {
+			chunkPosition
+			Scenes []watchtowercredits.Scene `json:"scenes"`
+		}
+		var films struct {
+			chunkPosition
+			Movies []watchtowercredits.Movie `json:"movies"`
+		}
+		var chunk any = &scenes
+		if movies {
+			chunk = &films
+		}
+		if !decodeCreditsBody(w, r, chunk, maxCreditChunkBody) {
+			return
+		}
+		position, rows := scenes.chunkPosition, len(scenes.Scenes)
+		if movies {
+			position, rows = films.chunkPosition, len(films.Movies)
+		}
+		if position.Offset == nil || rows < 1 || rows > watchtowercredits.MaxChunkRows {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		spec := watchtowercredits.ChunkSpec{UploadRef: position.UploadRef, Offset: *position.Offset}
+		if movies {
+			receipt, err = store.AppendMovies(r.Context(), spec, films.Movies)
+		} else {
+			receipt, err = store.AppendScenes(r.Context(), spec, scenes.Scenes)
+		}
+	case http.MethodPatch:
+		var ref watchtowercredits.UploadRef
+		if !decodeCreditsBody(w, r, &ref, maxCreditChunkBody) {
+			return
+		}
+		receipt, err = store.CommitUpload(r.Context(), kind, ref)
 	}
 	if err != nil {
 		w.WriteHeader(creditsStatus(err))
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(receipt)
 }
 
 func creditsStatus(err error) int {

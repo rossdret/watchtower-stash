@@ -224,6 +224,8 @@ func Initialize() (*Server, error) {
 	credits := watchtowerCreditsHandler(mgr.Database.DatabasePath)
 	r.HandleFunc(watchtowerCreditsEndpoint, credits)
 	r.HandleFunc(watchtowerMovieCreditsEndpoint, credits)
+	r.HandleFunc(watchtowerCreditsUploadEndpoint, credits)
+	r.HandleFunc(watchtowerMovieCreditsUploadEndpoint, credits)
 
 	r.HandleFunc("/css", cssHandler(cfg))
 	r.HandleFunc("/javascript", javascriptHandler(cfg))
