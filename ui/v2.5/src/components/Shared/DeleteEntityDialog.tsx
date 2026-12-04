@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { defineMessages, FormattedMessage, useIntl } from "react-intl";
 import { FetchResult } from "@apollo/client";
+import { manualEditorial } from "src/core/manualEditorial";
 
 import { ModalComponent } from "./Modal";
 import { useToast } from "src/hooks/Toast";
@@ -13,7 +14,10 @@ interface IDeletionEntity {
 
 type DestroyMutation = (input: {
   ids: string[];
-}) => [() => Promise<FetchResult>, {}];
+}) => [
+  (options?: { context: typeof manualEditorial }) => Promise<FetchResult>,
+  {}
+];
 
 interface IDeleteEntityDialogProps {
   selected: IDeletionEntity[];
@@ -58,7 +62,7 @@ export const DeleteEntityDialog: React.FC<IDeleteEntityDialogProps> = ({
   async function onDelete() {
     setIsDeleting(true);
     try {
-      await deleteEntities();
+      await deleteEntities({ context: manualEditorial });
       if (onDeleted) {
         onDeleted();
       }

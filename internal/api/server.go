@@ -178,6 +178,7 @@ func Initialize() (*Server, error) {
 
 	gqlSrv := gqlHandler.New(NewExecutableSchema(Config{Resolvers: resolver}))
 	gqlSrv.SetRecoverFunc(recoverFunc)
+	gqlSrv.AroundFields(watchtowerEditorialField)
 	gqlSrv.AroundOperations(func(ctx context.Context, next graphql.OperationHandler) graphql.ResponseHandler {
 		if ctx.Value(discoveryGraphQLRequest{}) != nil && graphql.GetOperationContext(ctx).Operation.Operation != ast.Query {
 			return graphql.OneShot(graphql.ErrorResponse(ctx, "Discovery directory access is read-only"))
@@ -206,6 +207,9 @@ func Initialize() (*Server, error) {
 
 	gqlHandlerFunc := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodPost && r.Header.Get("X-WatchTower-Editorial-Intent") == "manual" {
+			r = r.WithContext(context.WithValue(r.Context(), editorialRequestKey{}, true))
+		}
 		gqlSrv.ServeHTTP(w, r)
 	}
 
@@ -216,6 +220,18 @@ func Initialize() (*Server, error) {
 	pluginCache.RegisterGQLHandler(gqlHandler)
 
 	r.HandleFunc(gqlEndpoint, gqlHandlerFunc)
+	r.Post("/watchtower/editorial-promotion", func(w http.ResponseWriter, r *http.Request) {
+		claim := r.Header.Get("X-WatchTower-Editorial-If-Unclaimed")
+		if !watchtowerAPIKeyMatches(r, cfg.GetAPIKey()) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if claim == "" || len(claim) > 125 || r.Header.Get("X-WatchTower-Editorial-Intent") != "manual" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		gqlHandlerFunc(w, r.WithContext(context.WithValue(r.Context(), editorialPromotionKey{}, claim)))
+	})
 	r.HandleFunc(playgroundEndpoint, func(w http.ResponseWriter, r *http.Request) {
 		setPageSecurityHeaders(w, r, pluginCache.ListPlugins())
 		endpoint := getProxyPrefix(r) + gqlEndpoint
@@ -238,6 +254,7 @@ func Initialize() (*Server, error) {
 	r.HandleFunc(watchtowerMovieCreditsUploadEndpoint, credits)
 	r.HandleFunc(watchtowerDiscoveryEndpoint, watchtowerDiscoveryHandler(cfg.GetAPIKey, mgr.Database.DatabasePath))
 	r.HandleFunc("/watchtower/work-type", watchtowerWorkTypeHandler(cfg.GetAPIKey, mgr.Database, false))
+	r.HandleFunc("/watchtower/editorial-lock", watchtowerEditorialLock(cfg.GetAPIKey, mgr.Database))
 	r.HandleFunc("/watchtower/work-type/inventory", watchtowerWorkTypeHandler(cfg.GetAPIKey, mgr.Database, true))
 	for _, kind := range []string{"scenes", "movies"} {
 		r.HandleFunc(workWallsEndpoint+kind, watchtowerWorkWallHandler(kind, false, cfg.GetAPIKey, mgr.Database.DatabasePath))

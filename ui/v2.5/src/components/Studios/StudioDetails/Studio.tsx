@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import { Tabs, Tab, Form } from "react-bootstrap";
 import React, { useEffect, useMemo, useState } from "react";
 import { useHistory, Redirect, RouteComponentProps } from "react-router-dom";
@@ -307,6 +308,7 @@ const StudioPage: React.FC<IProps> = ({ studio, tabKey }) => {
   function setFavorite(v: boolean) {
     if (studio.id) {
       updateStudio({
+        context: manualEditorial,
         variables: {
           input: {
             id: studio.id,
@@ -325,6 +327,7 @@ const StudioPage: React.FC<IProps> = ({ studio, tabKey }) => {
     setOrganizedLoading(true);
     try {
       await updateStudio({
+        context: manualEditorial,
         variables: {
           input: {
             id: studio.id,
@@ -364,6 +367,7 @@ const StudioPage: React.FC<IProps> = ({ studio, tabKey }) => {
 
   async function onSave(input: GQL.StudioCreateInput) {
     await updateStudio({
+      context: manualEditorial,
       variables: {
         input: {
           id: studio.id,
@@ -392,7 +396,7 @@ const StudioPage: React.FC<IProps> = ({ studio, tabKey }) => {
 
   async function onDelete() {
     try {
-      await deleteStudio();
+      await deleteStudio({ context: manualEditorial });
     } catch (e) {
       Toast.error(e);
       return;
@@ -439,6 +443,7 @@ const StudioPage: React.FC<IProps> = ({ studio, tabKey }) => {
   function setRating(v: number | null) {
     if (studio.id) {
       updateStudio({
+        context: manualEditorial,
         variables: {
           input: {
             id: studio.id,

@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Form } from "react-bootstrap";
 import { useIntl } from "react-intl";
@@ -123,7 +124,10 @@ export const EditScenesDialog: React.FC<IListOperationProps> = (
   async function onSave() {
     setIsUpdating(true);
     try {
-      await updateScenes({ variables: { input: getSceneInput() } });
+      await updateScenes({
+        context: manualEditorial,
+        variables: { input: getSceneInput() },
+      });
       Toast.success(
         intl.formatMessage(
           { id: "toast.updated_entity" },

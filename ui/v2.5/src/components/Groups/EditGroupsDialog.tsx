@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Form } from "react-bootstrap";
 import { useIntl } from "react-intl";
@@ -155,7 +156,10 @@ export const EditGroupsDialog: React.FC<IListOperationProps> = (
   async function onSave() {
     setIsUpdating(true);
     try {
-      await updateGroups({ variables: { input: getGroupInput() } });
+      await updateGroups({
+        context: manualEditorial,
+        variables: { input: getGroupInput() },
+      });
       Toast.success(
         intl.formatMessage(
           { id: "toast.updated_entity" },

@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useMemo, useState } from "react";
 import * as GQL from "src/core/generated-graphql";
 import { useGroupCreate } from "src/core/StashService";
@@ -27,6 +28,7 @@ const GroupCreate: React.FC = () => {
 
   async function onSave(input: GQL.GroupCreateInput, andNew?: boolean) {
     const result = await createGroup({
+      context: manualEditorial,
       variables: { input },
     });
     if (result.data?.groupCreate?.id) {

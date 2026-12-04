@@ -54,6 +54,16 @@ func (db *Database) Begin(ctx context.Context, writable bool) (context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction: %w", err)
 	}
+	if writable && EditorialIntent(ctx) != "" {
+		err = ensureEditorial(ctx, tx)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, "INSERT INTO wt_editorial_manual(kind) VALUES(?)", EditorialIntent(ctx))
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
 
 	ctx = context.WithValue(ctx, writableKey, writable)
 
@@ -71,6 +81,12 @@ func (db *Database) Commit(ctx context.Context) error {
 
 	defer db.txnComplete(ctx)
 
+	if writable, _ := ctx.Value(writableKey).(bool); writable && EditorialIntent(ctx) != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM wt_editorial_manual"); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

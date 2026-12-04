@@ -7,6 +7,7 @@ import (
 
 	"github.com/WithoutPants/sortorder/casefolded"
 	sqlite3 "github.com/mattn/go-sqlite3"
+	"github.com/stashapp/stash/pkg/watchtowercredits"
 )
 
 const sqlite3Driver = "sqlite3ex"
@@ -26,10 +27,11 @@ func (d *CustomSQLiteDriver) Open(dsn string) (driver.Conn, error) {
 	sqlite3Driver := &sqlite3.SQLiteDriver{
 		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
 			funcs := map[string]interface{}{
-				"regexp":            regexFn,
-				"durationToTinyInt": durationToTinyIntFn,
-				"basename":          basenameFn,
-				"phash_distance":    phashDistanceFn,
+				"regexp":             regexFn,
+				"durationToTinyInt":  durationToTinyIntFn,
+				"basename":           basenameFn,
+				"phash_distance":     phashDistanceFn,
+				"wt_performer_claim": watchtowercredits.NativeDiscoveryClaim,
 			}
 
 			for name, fn := range funcs {

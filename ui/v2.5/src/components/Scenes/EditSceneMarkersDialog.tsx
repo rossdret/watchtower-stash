@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Form } from "react-bootstrap";
 import { useIntl } from "react-intl";
@@ -98,6 +99,7 @@ export const EditSceneMarkersDialog: React.FC<IListOperationProps> = (
     setIsUpdating(true);
     try {
       await updateSceneMarkers({
+        context: manualEditorial,
         variables: {
           input: getSceneMarkerInput(),
         },

@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useState } from "react";
 import { Button } from "react-bootstrap";
 
@@ -79,6 +80,7 @@ const StashSearchResult: React.FC<IStashSearchResultProps> = ({
           await updateStudio(parentUpdateData);
         } else {
           const parentRes = await createStudio({
+            context: manualEditorial,
             variables: { input: parentInput },
           });
           input.parent_id = parentRes.data?.studioCreate?.id;

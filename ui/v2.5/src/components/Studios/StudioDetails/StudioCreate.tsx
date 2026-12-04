@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useMemo, useState } from "react";
 import { useHistory, useLocation } from "react-router-dom";
 import { useIntl } from "react-intl";
@@ -28,6 +29,7 @@ const StudioCreate: React.FC = () => {
 
   async function onSave(input: GQL.StudioCreateInput, andNew?: boolean) {
     const result = await createStudio({
+      context: manualEditorial,
       variables: { input },
     });
     if (result.data?.studioCreate?.id) {

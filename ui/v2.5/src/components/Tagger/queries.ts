@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import * as GQL from "src/core/generated-graphql";
 import {
   evictQueries,
@@ -13,6 +14,7 @@ export const useUpdatePerformer = () => {
 
   const updatePerformerHandler = (input: GQL.PerformerUpdateInput) =>
     updatePerformer({
+      context: manualEditorial,
       variables: {
         input,
       },
@@ -57,6 +59,7 @@ export const useUpdateStudio = () => {
 
   const updateStudioHandler = (input: GQL.StudioUpdateInput) =>
     updateStudio({
+      context: manualEditorial,
       variables: {
         input,
       },

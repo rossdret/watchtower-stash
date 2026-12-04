@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   OptionProps,
@@ -275,6 +276,7 @@ const _PerformerSelect: React.FC<
 
   const onCreate = async (name: string) => {
     const result = await createPerformer({
+      context: manualEditorial,
       variables: { input: { name } },
     });
     return {

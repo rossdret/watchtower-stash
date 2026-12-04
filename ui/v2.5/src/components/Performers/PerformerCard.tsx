@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React from "react";
 import { Link } from "react-router-dom";
 import { useIntl } from "react-intl";
@@ -178,6 +179,7 @@ const PerformerCardOverlays: React.FC<IPerformerCardProps> = PatchComponent(
     function onToggleFavorite(v: boolean) {
       if (performer.id) {
         updatePerformer({
+          context: manualEditorial,
           variables: {
             input: {
               id: performer.id,

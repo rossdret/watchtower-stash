@@ -286,7 +286,17 @@ func (db *Database) SetWorkType(ctx context.Context, q WorkTypeInput) (WorkTypeI
 				return err
 			}
 		}
-		if q.Authority == "manual" || w.Authority != "manual" {
+		protected := false
+		if w.Scene.Valid && EditorialIntent(ctx) != "scene" {
+			protected, err = isEditoriallyProtected(ctx, tx, "scene", int(w.Scene.Int64))
+			if err != nil {
+				return err
+			}
+		}
+		if protected && q.Authority == "manual" {
+			return ErrWorkTypeConflict
+		}
+		if !protected && (q.Authority == "manual" || w.Authority != "manual") {
 			if intakeConflict(w, q) && (q.Revision == "" || w.WasNative) {
 				return ErrWorkTypeConflict
 			}

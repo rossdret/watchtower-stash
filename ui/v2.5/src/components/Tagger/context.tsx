@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useState, useEffect, useRef } from "react";
 import { initialConfig, ITaggerConfig } from "src/components/Tagger/constants";
 import * as GQL from "src/core/generated-graphql";
@@ -495,6 +496,7 @@ export const TaggerContext: React.FC = ({ children }) => {
   ) {
     try {
       await updateScene({
+        context: manualEditorial,
         variables: {
           input: {
             ...sceneCreateInput,
@@ -584,6 +586,7 @@ export const TaggerContext: React.FC = ({ children }) => {
   ) {
     try {
       const result = await createPerformer({
+        context: manualEditorial,
         variables: {
           input: toCreate,
         },
@@ -661,6 +664,7 @@ export const TaggerContext: React.FC = ({ children }) => {
         });
 
         await updatePerformer({
+          context: manualEditorial,
           variables: {
             input: {
               id: performerID,
@@ -704,6 +708,7 @@ export const TaggerContext: React.FC = ({ children }) => {
   ) {
     try {
       const result = await createStudio({
+        context: manualEditorial,
         variables: {
           input: toCreate,
         },
@@ -764,6 +769,7 @@ export const TaggerContext: React.FC = ({ children }) => {
         input.stash_ids ?? []
       );
       const result = await updateStudio({
+        context: manualEditorial,
         variables: {
           input: input,
         },
@@ -833,6 +839,7 @@ export const TaggerContext: React.FC = ({ children }) => {
         });
 
         await updateStudio({
+          context: manualEditorial,
           variables: {
             input: {
               id: studioID,

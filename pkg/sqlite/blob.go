@@ -366,6 +366,9 @@ WHERE {joinTable}.id = ?
 }
 
 func (qb *blobJoinQueryBuilder) UpdateImage(ctx context.Context, id int, blobCol string, image []byte) error {
+	if blocked, err := qb.editorialImageProtected(ctx, id); blocked || err != nil {
+		return err
+	}
 	if len(image) == 0 {
 		return qb.DestroyImage(ctx, id, blobCol)
 	}

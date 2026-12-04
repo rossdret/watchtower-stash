@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Form } from "react-bootstrap";
 import { useIntl } from "react-intl";
@@ -108,6 +109,7 @@ export const EditStudiosDialog: React.FC<IListOperationProps> = (
     setIsUpdating(true);
     try {
       await updateStudios({
+        context: manualEditorial,
         variables: {
           input: getStudioInput(),
         },

@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   OptionProps,
@@ -191,6 +192,7 @@ export const GroupSelect: React.FC<
 
   const onCreate = async (name: string) => {
     const result = await createGroup({
+      context: manualEditorial,
       variables: { input: { name } },
     });
     return {

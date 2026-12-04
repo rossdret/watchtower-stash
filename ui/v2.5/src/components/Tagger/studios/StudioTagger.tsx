@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Button, Card, Form, InputGroup, ProgressBar } from "react-bootstrap";
 import { FormattedMessage, useIntl } from "react-intl";
@@ -231,6 +232,7 @@ const StudioTaggerList: React.FC<IStudioTaggerListProps> = ({
             await updateStudio(parentUpdateData);
           } else {
             const parentRes = await createStudio({
+              context: manualEditorial,
               variables: { input: parentInput },
             });
             input.parent_id = parentRes.data?.studioCreate?.id;

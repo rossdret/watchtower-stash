@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Button, Form } from "react-bootstrap";
 import { FormattedMessage, useIntl } from "react-intl";
@@ -142,6 +143,7 @@ export const SceneMarkerForm: React.FC<ISceneMarkerForm> = ({
     try {
       if (isNew) {
         await sceneMarkerCreate({
+          context: manualEditorial,
           variables: {
             scene_id: sceneID,
             ...input,
@@ -151,6 +153,7 @@ export const SceneMarkerForm: React.FC<ISceneMarkerForm> = ({
         });
       } else {
         await sceneMarkerUpdate({
+          context: manualEditorial,
           variables: {
             id: marker.id,
             scene_id: sceneID,
@@ -171,7 +174,10 @@ export const SceneMarkerForm: React.FC<ISceneMarkerForm> = ({
     if (isNew) return;
 
     try {
-      await sceneMarkerDestroy({ variables: { id: marker.id } });
+      await sceneMarkerDestroy({
+        context: manualEditorial,
+        variables: { id: marker.id },
+      });
     } catch (e) {
       Toast.error(e);
     } finally {

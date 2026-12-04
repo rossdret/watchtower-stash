@@ -16,6 +16,7 @@ import (
 	"github.com/stashapp/stash/pkg/job"
 	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/sqlite"
 )
 
 func useAsVideo(pathname string) bool {
@@ -247,11 +248,17 @@ func (s *Manager) GenerateScreenshot(ctx context.Context, sceneId string, at flo
 
 // generate default screenshot if at is nil
 func (s *Manager) generateScreenshot(ctx context.Context, sceneId string, at *float64) int {
+	// Jobs use a fresh context. Carry explicit intent only for this one
+	// requested cover, never for an ordinary scan or batch generator.
+	manualCover := sqlite.EditorialIntent(ctx) == "scene"
 	if err := instance.Paths.Generated.EnsureTmpDir(); err != nil {
 		logger.Warnf("failure generating screenshot: %v", err)
 	}
 
 	j := job.MakeJobExec(func(ctx context.Context, progress *job.Progress) error {
+		if manualCover {
+			ctx = sqlite.WithEditorialIntent(ctx, "scene")
+		}
 		sceneIdInt, err := strconv.Atoi(sceneId)
 		if err != nil {
 			return fmt.Errorf("error parsing scene id %s: %w", sceneId, err)
