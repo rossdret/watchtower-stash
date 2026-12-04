@@ -1,0 +1,267 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/txn"
+)
+
+// Only the interactive mutation resolver sets this intent. Scans, imports,
+// scraper jobs and ordinary GraphQL clients use their normal transactions.
+type editorialIntentKey struct{}
+
+func WithEditorialIntent(ctx context.Context, kind string) context.Context {
+	return context.WithValue(ctx, editorialIntentKey{}, kind)
+}
+
+func EditorialIntent(ctx context.Context) string {
+	kind, _ := ctx.Value(editorialIntentKey{}).(string)
+	return kind
+}
+
+var ErrEditorialRecord = errors.New("invalid editorial record")
+
+type EditorialRecord struct {
+	Kind string `json:"kind"`
+	ID   int    `json:"id"`
+}
+
+type editorialOwner struct {
+	kind, table, columns string
+}
+
+var editorialOwners = []editorialOwner{
+	{"scene", "scenes", "title,details,date,date_precision,rating,studio_id,organized,code,director,cover_blob"},
+	{"performer", "performers", "name,disambiguation,gender,birthdate,birthdate_precision,ethnicity,country,eye_color,height,measurements,fake_tits,tattoos,piercings,favorite,details,death_date,death_date_precision,hair_color,weight,rating,ignore_auto_tag,penis_length,circumcised,career_start,career_start_precision,career_end,career_end_precision,image_blob"},
+	{"group", "groups", "name,aliases,duration,date,date_precision,rating,studio_id,director,description,front_image_blob,back_image_blob"},
+	{"studio", "studios", "name,parent_id,details,rating,ignore_auto_tag,image_blob,favorite,organized"},
+}
+
+func editorialTable(kind string) string {
+	for _, owner := range editorialOwners {
+		if owner.kind == kind {
+			return owner.table
+		}
+	}
+	return ""
+}
+
+func editorialInstalled(ctx context.Context, tx *sqlx.Tx) (bool, error) {
+	var installed bool
+	err := tx.GetContext(ctx, &installed, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='wt_editorial_claims')")
+	return installed, err
+}
+
+// The authority row exists only inside the active manual transaction. SQLite
+// serializes writers, so another connection never observes it. The deferred FK
+// also prevents a commit if a future transaction path forgets to remove it.
+func ensureEditorial(ctx context.Context, tx *sqlx.Tx) error {
+	if installed, err := editorialInstalled(ctx, tx); err != nil || installed {
+		return err
+	}
+	var schema strings.Builder
+	schema.WriteString(`CREATE TABLE wt_editorial_claims(kind TEXT NOT NULL,record_id INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(kind,record_id)) WITHOUT ROWID;
+CREATE TABLE wt_editorial_no_commit(id INTEGER PRIMARY KEY);
+CREATE TABLE wt_editorial_manual(kind TEXT PRIMARY KEY,permit INTEGER NOT NULL DEFAULT 1 REFERENCES wt_editorial_no_commit(id) DEFERRABLE INITIALLY DEFERRED) WITHOUT ROWID;
+`)
+	trigger := func(name, timing, event, table, condition, body string) {
+		fmt.Fprintf(&schema, "CREATE TRIGGER wt_editorial_%s %s %s ON %s WHEN %s BEGIN %s; END;\n", name, timing, event, table, condition, body)
+	}
+	const automated = "NOT EXISTS(SELECT 1 FROM wt_editorial_manual)"
+	claimed := func(kind, id string) string {
+		return "EXISTS(SELECT 1 FROM wt_editorial_claims WHERE kind='" + kind + "' AND record_id=" + id + ")"
+	}
+	human := func(kind string) string { return "EXISTS(SELECT 1 FROM wt_editorial_manual WHERE kind='" + kind + "')" }
+	claim := func(kind, id string) string {
+		return "INSERT INTO wt_editorial_claims(kind,record_id) VALUES ('" + kind + "'," + id + ") ON CONFLICT(kind,record_id) DO UPDATE SET revision=revision+1"
+	}
+
+	for _, o := range editorialOwners {
+		cols := strings.Split(o.columns, ",")
+		changed := make([]string, 0, len(cols))
+		for _, col := range cols {
+			changed = append(changed, "OLD."+col+" IS NOT NEW."+col)
+		}
+		condition := automated + " AND " + claimed(o.kind, "OLD.id")
+		block := "SELECT RAISE(IGNORE)"
+		if o.kind == "scene" {
+			// An importer can issue a full row UPDATE containing both metadata
+			// and playback state. Keep the latter in the same transaction.
+			block = "UPDATE scenes SET resume_time=NEW.resume_time,play_duration=NEW.play_duration WHERE id=OLD.id AND (resume_time IS NOT NEW.resume_time OR play_duration IS NOT NEW.play_duration); " + block
+		}
+		event := "UPDATE OF " + o.columns
+		trigger(o.kind+"_update", "BEFORE", event, o.table, condition+" AND ("+strings.Join(changed, " OR ")+")", block)
+		trigger(o.kind+"_protect", "AFTER", event, o.table, human(o.kind), claim(o.kind, "NEW.id"))
+		// INSERT OR REPLACE need not fire delete triggers in SQLite. Guard
+		// explicit ID replacement as well as the ordinary update path.
+		trigger(o.kind+"_replace", "BEFORE", "INSERT", o.table, automated+" AND "+claimed(o.kind, "NEW.id"), "SELECT RAISE(ABORT,'manually maintained library record')")
+		trigger(o.kind+"_create", "AFTER", "INSERT", o.table, human(o.kind), claim(o.kind, "NEW.id"))
+		trigger(o.kind+"_delete", "BEFORE", "DELETE", o.table, condition, "SELECT RAISE(ABORT,'manually maintained library record')")
+		trigger(o.kind+"_forget", "AFTER", "DELETE", o.table, claimed(o.kind, "OLD.id"), "DELETE FROM wt_editorial_claims WHERE kind='"+o.kind+"' AND record_id=OLD.id")
+	}
+
+	// Membership is owned by the work. Locking a performer profile must still
+	// allow a newly imported movie to credit that performer.
+	type relation struct{ table, kind, id string }
+	relations := []relation{
+		{"performers_scenes", "scene", "%.scene_id"}, {"scenes_tags", "scene", "%.scene_id"}, {"scenes_galleries", "scene", "%.scene_id"},
+		{"scene_urls", "scene", "%.scene_id"}, {"scene_stash_ids", "scene", "%.scene_id"}, {"scene_custom_fields", "scene", "%.scene_id"},
+		{"groups_scenes", "scene", "%.scene_id"}, {"groups_scenes", "group", "%.group_id"},
+		{"scene_markers", "scene", "%.scene_id"}, {"scene_markers_tags", "scene", "(SELECT scene_id FROM scene_markers WHERE id=%.scene_marker_id)"},
+		{"performer_aliases", "performer", "%.performer_id"}, {"performer_urls", "performer", "%.performer_id"}, {"performer_stash_ids", "performer", "%.performer_id"},
+		{"performers_tags", "performer", "%.performer_id"}, {"performer_custom_fields", "performer", "%.performer_id"},
+		{"group_urls", "group", "%.group_id"}, {"groups_tags", "group", "%.group_id"}, {"group_custom_fields", "group", "%.group_id"},
+		{"groups_relations", "group", "%.containing_id"}, {"groups_relations", "group", "%.sub_id"},
+		{"studio_aliases", "studio", "%.studio_id"}, {"studio_urls", "studio", "%.studio_id"}, {"studio_stash_ids", "studio", "%.studio_id"},
+		{"studios_tags", "studio", "%.studio_id"}, {"studio_custom_fields", "studio", "%.studio_id"},
+	}
+	for index, rel := range relations {
+		oldID := strings.ReplaceAll(rel.id, "%", "OLD")
+		newID := strings.ReplaceAll(rel.id, "%", "NEW")
+		for _, event := range []string{"INSERT", "DELETE", "UPDATE"} {
+			id := newID
+			if event == "DELETE" {
+				id = oldID
+			}
+			guard := claimed(rel.kind, id)
+			if event == "UPDATE" {
+				guard = "(" + guard + " OR " + claimed(rel.kind, oldID) + ")"
+			}
+			name := fmt.Sprintf("rel_%d_%s", index, strings.ToLower(event))
+			block := "SELECT RAISE(IGNORE)"
+			if rel.table == "scene_markers" {
+				// A marker has its own ID. An ignored INSERT must never return a
+				// stale last_insert_rowid to a caller creating dependent tag links.
+				block = "SELECT RAISE(ABORT,'manually maintained scene markers')"
+			}
+			trigger(name, "BEFORE", event, rel.table, automated+" AND "+guard, block)
+			trigger(name+"_protect", "AFTER", event, rel.table, human(rel.kind)+" AND "+id+" IS NOT NULL", claim(rel.kind, id))
+		}
+	}
+	_, err := tx.ExecContext(ctx, schema.String())
+	return err
+}
+
+// Ignore automated artwork replacements before writing a new content-addressed
+// blob (including a filesystem blob that would otherwise become orphaned).
+func (qb *blobJoinQueryBuilder) editorialImageProtected(ctx context.Context, id int) (bool, error) {
+	if EditorialIntent(ctx) != "" {
+		return false, nil
+	}
+	for _, o := range editorialOwners {
+		if o.table == qb.joinTable {
+			tx, err := getTx(ctx)
+			if err != nil {
+				return false, err
+			}
+			return isEditoriallyProtected(ctx, tx, o.kind, id)
+		}
+	}
+	return false, nil
+}
+
+func isEditoriallyProtected(ctx context.Context, tx *sqlx.Tx, kind string, id int) (bool, error) {
+	exists, err := editorialInstalled(ctx, tx)
+	if err != nil || !exists {
+		return false, err
+	}
+	var protected bool
+	err = tx.GetContext(ctx, &protected, "SELECT EXISTS(SELECT 1 FROM wt_editorial_claims WHERE kind=? AND record_id=?)", kind, id)
+	return protected, err
+}
+
+type EditorialStatus struct {
+	Protected bool  `json:"protected"`
+	Revision  int64 `json:"revision"`
+}
+
+// Only the GraphQL bulk read model includes this engine-owned fact. It is
+// not persisted as a Stash custom field or exported as editable metadata.
+func (s *customFieldsStore) projectEditorialRevisions(ctx context.Context, ids []int, fields []models.CustomFieldMap) error {
+	kind := strings.TrimSuffix(s.table.GetTable(), "_custom_fields")
+	if editorialTable(kind) == "" || len(ids) == 0 {
+		return nil
+	}
+	const key = "watchtower_editorial_revision"
+	for _, entry := range fields {
+		delete(entry, key)
+	}
+	db, err := getDBReader(ctx)
+	if err != nil {
+		return err
+	}
+	var installed bool
+	if err = db.GetContext(ctx, &installed, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='wt_editorial_claims')"); err != nil || !installed {
+		return err
+	}
+	query, args, err := sqlx.In("SELECT record_id,revision FROM wt_editorial_claims WHERE kind=? AND record_id IN (?)", kind, ids)
+	if err != nil {
+		return err
+	}
+	var entries []struct {
+		ID       int   `db:"record_id"`
+		Revision int64 `db:"revision"`
+	}
+	if err = db.SelectContext(ctx, &entries, query, args...); err != nil {
+		return err
+	}
+	revisions := make(map[int]int64, len(entries))
+	for _, entry := range entries {
+		revisions[entry.ID] = entry.Revision
+	}
+	for i, id := range ids {
+		if revision, ok := revisions[id]; ok {
+			fields[i][key] = revision
+		}
+	}
+	return nil
+}
+
+func (db *Database) EditorialRecord(ctx context.Context, record EditorialRecord, protect bool) (EditorialStatus, error) {
+	table := editorialTable(record.Kind)
+	if table == "" || record.ID <= 0 {
+		return EditorialStatus{}, ErrEditorialRecord
+	}
+	var status EditorialStatus
+	run := func(ctx context.Context) error {
+		tx, err := getTx(ctx)
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err = tx.GetContext(ctx, &exists, "SELECT EXISTS(SELECT 1 FROM "+table+" WHERE id=?)", record.ID); err != nil {
+			return err
+		}
+		if !exists {
+			return sql.ErrNoRows
+		}
+		if protect {
+			if err = ensureEditorial(ctx, tx); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, "INSERT INTO wt_editorial_claims(kind,record_id) VALUES(?,?) ON CONFLICT DO NOTHING", record.Kind, record.ID); err != nil {
+				return err
+			}
+		}
+		installed, err := editorialInstalled(ctx, tx)
+		if err != nil || !installed {
+			return err
+		}
+		err = tx.GetContext(ctx, &status.Revision, "SELECT coalesce((SELECT revision FROM wt_editorial_claims WHERE kind=? AND record_id=?),0)", record.Kind, record.ID)
+		status.Protected = status.Revision > 0
+		return err
+	}
+	var err error
+	if protect {
+		err = txn.WithTxn(ctx, db, run)
+	} else {
+		err = txn.WithReadTxn(ctx, db, run)
+	}
+	return status, err
+}

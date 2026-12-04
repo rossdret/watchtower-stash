@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useMemo, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { LoadingIndicator } from "src/components/Shared/LoadingIndicator";
@@ -25,6 +26,7 @@ const PerformerCreate: React.FC = () => {
 
   async function onSave(input: GQL.PerformerCreateInput, andNew?: boolean) {
     const result = await createPerformer({
+      context: manualEditorial,
       variables: { input },
     });
     if (result.data?.performerCreate) {

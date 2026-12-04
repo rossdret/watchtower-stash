@@ -324,6 +324,10 @@ func reconcileSceneWork(ctx context.Context, tx *sqlx.Tx, scene int) (workRecord
 		return w, err
 	}
 	if w.Authority == "unset" || w.Authority == "scan" {
+		protected, e := isEditoriallyProtected(ctx, tx, "scene", scene)
+		if e != nil || protected {
+			return w, e
+		}
 		kind, edition, e := inferSceneWork(ctx, tx, scene, files)
 		if e != nil {
 			return w, e

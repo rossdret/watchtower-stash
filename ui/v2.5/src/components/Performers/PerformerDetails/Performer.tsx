@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { Button, Tabs, Tab, Col, Row } from "react-bootstrap";
 import { FormattedMessage, useIntl } from "react-intl";
@@ -335,6 +336,7 @@ const PerformerPage: React.FC<IProps> = PatchComponent(
 
     async function onSave(input: GQL.PerformerCreateInput) {
       await updatePerformer({
+        context: manualEditorial,
         variables: {
           input: {
             id: performer.id,
@@ -355,7 +357,7 @@ const PerformerPage: React.FC<IProps> = PatchComponent(
 
     async function onDelete() {
       try {
-        await deletePerformer({ variables: { id: performer.id } });
+        await deletePerformer({ context: manualEditorial, variables: { id: performer.id } });
       } catch (e) {
         Toast.error(e);
         return;
@@ -376,6 +378,7 @@ const PerformerPage: React.FC<IProps> = PatchComponent(
     function setFavorite(v: boolean) {
       if (performer.id) {
         updatePerformer({
+          context: manualEditorial,
           variables: {
             input: {
               id: performer.id,
@@ -389,6 +392,7 @@ const PerformerPage: React.FC<IProps> = PatchComponent(
     function setRating(v: number | null) {
       if (performer.id) {
         updatePerformer({
+          context: manualEditorial,
           variables: {
             input: {
               id: performer.id,

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -44,6 +45,12 @@ func (s *customFieldsStore) SetCustomFields(ctx context.Context, id int, values 
 	}
 
 	if valMap != nil {
+		if _, supplied := valMap["watchtower_editorial_revision"]; supplied && editorialTable(strings.TrimSuffix(s.table.GetTable(), "_custom_fields")) != "" {
+			// An editor may round-trip its read model. This key always comes
+			// from native ownership and is never an editable custom value.
+			valMap = maps.Clone(valMap)
+			delete(valMap, "watchtower_editorial_revision")
+		}
 		if err := s.validateCustomFields(valMap, values.Remove); err != nil {
 			return err
 		}
@@ -224,6 +231,9 @@ func (s *customFieldsStore) GetCustomFieldsBulk(ctx context.Context, ids []int) 
 		return nil, fmt.Errorf("getting custom fields: %w", err)
 	}
 
+	if err := s.projectEditorialRevisions(ctx, ids, ret); err != nil {
+		return nil, err
+	}
 	return ret, nil
 }
 

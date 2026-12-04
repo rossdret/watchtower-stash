@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useState } from "react";
 import { Form } from "react-bootstrap";
 import { useScenesDestroy } from "src/core/StashService";
@@ -60,7 +61,7 @@ export const DeleteScenesDialog: React.FC<IDeleteSceneDialogProps> = (
   async function onDelete() {
     setIsDeleting(true);
     try {
-      await deleteScene();
+      await deleteScene({ context: manualEditorial });
       Toast.success(toastMessage);
       props.onClose(true);
     } catch (e) {

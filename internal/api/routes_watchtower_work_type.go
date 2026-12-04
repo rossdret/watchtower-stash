@@ -55,7 +55,11 @@ func watchtowerWorkTypeHandler(apiKey func() string, db *sqlite.Database, invent
 				return
 			}
 			if r.Method == http.MethodPut {
-				result, err = db.SetWorkType(r.Context(), in)
+				ctx := r.Context()
+				if in.Source == "stash" && in.Authority == "manual" && r.Header.Get("X-WatchTower-Editorial-Intent") == "manual" {
+					ctx = sqlite.WithEditorialIntent(ctx, "scene")
+				}
+				result, err = db.SetWorkType(ctx, in)
 			} else {
 				result, err = db.ReadWorkType(r.Context(), in)
 			}

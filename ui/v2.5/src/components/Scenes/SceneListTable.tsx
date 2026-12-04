@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React from "react";
 import { Link } from "react-router-dom";
 import * as GQL from "src/core/generated-graphql";
@@ -32,6 +33,7 @@ export const SceneListTable: React.FC<ISceneListTableProps> = (
   function setRating(v: number | null, sceneId: string) {
     if (sceneId) {
       updateScene({
+        context: manualEditorial,
         variables: {
           input: {
             id: sceneId,

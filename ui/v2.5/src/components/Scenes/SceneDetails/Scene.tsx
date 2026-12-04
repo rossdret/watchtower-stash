@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import { Tab, Nav, Dropdown, Button } from "react-bootstrap";
 import React, {
   useEffect,
@@ -226,6 +227,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
 
   function setRating(v: number | null) {
     updateScene({
+      context: manualEditorial,
       variables: {
         input: {
           id: scene.id,
@@ -284,6 +286,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
 
   async function onSave(input: GQL.SceneCreateInput) {
     await updateScene({
+      context: manualEditorial,
       variables: {
         input: {
           id: scene.id,
@@ -303,6 +306,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
     try {
       setOrganizedLoading(true);
       await updateScene({
+        context: manualEditorial,
         variables: {
           input: {
             id: scene.id,
@@ -386,6 +390,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
 
   async function onGenerateScreenshot(at?: number) {
     await generateScreenshot({
+      context: manualEditorial,
       variables: {
         id: scene.id,
         at,
@@ -466,7 +471,7 @@ const ScenePage: React.FC<IProps> = PatchComponent("ScenePage", (props) => {
           className="bg-secondary text-white"
           onClick={() => setIsGenerateDialogOpen(true)}
         >
-          <FormattedMessage id="actions.generate" />…
+          <FormattedMessage id="actions.generate" />â€¦
         </Dropdown.Item>
         <Dropdown.Item
           key="generate-screenshot"

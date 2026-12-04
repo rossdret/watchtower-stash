@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useEffect, useMemo, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { Helmet } from "react-helmet";
@@ -253,6 +254,7 @@ const GroupPage: React.FC<IProps> = ({ group, tabKey }) => {
 
   async function onSave(input: GQL.GroupCreateInput) {
     await updateGroup({
+      context: manualEditorial,
       variables: {
         input: {
           id: group.id,
@@ -271,7 +273,7 @@ const GroupPage: React.FC<IProps> = ({ group, tabKey }) => {
 
   async function onDelete() {
     try {
-      await deleteGroup();
+      await deleteGroup({ context: manualEditorial });
     } catch (e) {
       Toast.error(e);
       return;
@@ -319,6 +321,7 @@ const GroupPage: React.FC<IProps> = ({ group, tabKey }) => {
   function setRating(v: number | null) {
     if (group.id) {
       updateGroup({
+        context: manualEditorial,
         variables: {
           input: {
             id: group.id,

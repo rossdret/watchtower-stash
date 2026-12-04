@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React, { useState } from "react";
 import { useSceneMarkersDestroy } from "src/core/StashService";
 import * as GQL from "src/core/generated-graphql";
@@ -48,7 +49,7 @@ export const DeleteSceneMarkersDialog: React.FC<
   async function onDelete() {
     setIsDeleting(true);
     try {
-      await deleteSceneMarkers();
+      await deleteSceneMarkers({ context: manualEditorial });
       Toast.success(toastMessage);
       props.onClose(true);
     } catch (e) {

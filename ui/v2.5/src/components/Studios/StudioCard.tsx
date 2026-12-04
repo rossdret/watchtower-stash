@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 import React from "react";
 import { Link } from "react-router-dom";
 import * as GQL from "src/core/generated-graphql";
@@ -87,6 +88,7 @@ export const StudioCard: React.FC<IProps> = PatchComponent(
     function onToggleFavorite(v: boolean) {
       if (studio.id) {
         updateStudio({
+          context: manualEditorial,
           variables: {
             input: {
               id: studio.id,

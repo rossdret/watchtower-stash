@@ -1,3 +1,4 @@
+import { manualEditorial } from "src/core/manualEditorial";
 /* eslint-disable jsx-a11y/control-has-associated-label */
 
 import React from "react";
@@ -41,6 +42,7 @@ export const PerformerListTable: React.FC<IPerformerListTableProps> = (
   function setRating(v: number | null, performerId: string) {
     if (performerId) {
       updatePerformer({
+        context: manualEditorial,
         variables: {
           input: {
             id: performerId,
@@ -54,6 +56,7 @@ export const PerformerListTable: React.FC<IPerformerListTableProps> = (
   function setFavorite(v: boolean, performerId: string) {
     if (performerId) {
       updatePerformer({
+        context: manualEditorial,
         variables: {
           input: {
             id: performerId,
