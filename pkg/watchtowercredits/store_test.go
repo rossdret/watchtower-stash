@@ -251,6 +251,38 @@ func movieCredits() MovieSnapshot {
 	}
 }
 
+func TestInvalidMovieMembershipPreservesPublishedSnapshot(t *testing.T) {
+	ctx, store := context.Background(), testStore(t)
+	prior := movieCredits()
+	prior.Coverage.Movies.TotalVerified = false
+	if err := store.PublishMovies(ctx, prior); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*MovieSnapshot){
+		"missing owned":     func(s *MovieSnapshot) { s.Movies[0].InLibrary = true; s.Coverage.Movies.InLibrary++ },
+		"local unowned":     func(s *MovieSnapshot) { s.Movies[0].SourceStatus = "local" },
+		"provider unowned":  func(s *MovieSnapshot) { s.Movies[0].SourceStatus = "provider" },
+		"duplicate unowned": func(s *MovieSnapshot) { s.Movies[0].SourceStatus = "duplicate" },
+		"unknown unowned":   func(s *MovieSnapshot) { s.Movies[0].SourceStatus = "unknown" },
+		"unknown owned":     func(s *MovieSnapshot) { s.Movies[1].SourceStatus = "unknown" },
+		"wrong total":       func(s *MovieSnapshot) { s.Coverage.Movies.Total++ },
+		"wrong owned count": func(s *MovieSnapshot) { s.Coverage.Movies.InLibrary-- },
+	} {
+		t.Run(name, func(t *testing.T) {
+			next := movieCredits()
+			next.ExpectedRevision, next.Revision = prior.Revision, strings.Repeat("b", 64)
+			change(&next)
+			if err := store.PublishMovies(ctx, next); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("inconsistent replacement: %v", err)
+			}
+			page, err := store.ReadMovies(ctx, prior.Scope, true, 24, 0)
+			if err != nil || page.Revision != prior.Revision || page.Coverage != prior.Coverage || !reflect.DeepEqual(page.Movies, prior.Movies) {
+				t.Fatalf("previous movie snapshot changed: %+v, %v", page, err)
+			}
+		})
+	}
+}
+
 func TestMoviePublicationCoexistsWithV1ScenesAndPreservesMovieIDs(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)

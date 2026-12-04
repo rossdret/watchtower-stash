@@ -165,8 +165,18 @@ func (s Scene) row() (creditRow, bool) {
 }
 
 func (m Movie) row() (creditRow, bool) {
-	return creditRow{m.MovieID, m.Title, m.SourceStatus, m.SourceLabel, m.Year, m.InLibrary},
-		moviePattern.MatchString(m.MovieID) && (m.Year == nil || (*m.Year >= 1800 && *m.Year <= 2200))
+	row := creditRow{m.MovieID, m.Title, m.SourceStatus, m.SourceLabel, m.Year, m.InLibrary}
+	if !moviePattern.MatchString(m.MovieID) || (m.Year != nil && (*m.Year < 1800 || *m.Year > 2200)) {
+		return row, false
+	}
+	switch m.SourceStatus {
+	case "local", "provider", "duplicate":
+		return row, m.InLibrary
+	case "missing":
+		return row, !m.InLibrary
+	default:
+		return row, false
+	}
 }
 
 func validCredit(row creditRow) bool {
@@ -334,6 +344,10 @@ func publish[T interface{ row() (creditRow, bool) }](ctx context.Context, s Stor
 		if row.owned {
 			owned++
 		}
+	}
+	// A partially discovered filmography still has exact counts for the known movies in this snapshot.
+	if layout == movieLayout && (counts.Movies.Total != len(rows) || counts.Movies.InLibrary != owned) {
+		return ErrInvalid
 	}
 	digest := hash.Sum(nil)
 	db, err := s.open(true)
