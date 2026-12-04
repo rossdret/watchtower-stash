@@ -1,12 +1,12 @@
 import React, { PropsWithChildren } from "react";
 
-interface NameProps {
+interface INameProps {
   name: string;
   disambiguation?: string | null;
   classNamePrefix: string;
 }
 
-export const EntityName: React.FC<NameProps> = ({
+export const EntityName: React.FC<INameProps> = ({
   name,
   disambiguation,
   classNamePrefix,
@@ -23,7 +23,7 @@ export const EntityName: React.FC<NameProps> = ({
   );
 };
 
-export const DetailTitle: React.FC<PropsWithChildren<NameProps>> = ({
+export const DetailTitle: React.FC<PropsWithChildren<INameProps>> = ({
   children,
   ...nameProps
 }) => {

@@ -3,14 +3,14 @@ import { DetailTitle, EntityName } from "./Shared/DetailsPage/DetailTitle";
 import { AliasList } from "./Shared/DetailsPage/AliasList";
 import "./PerformerPresentation.css";
 
-interface PerformerSummary {
+interface IPerformerSummary {
   id: string;
   name: string;
   disambiguation?: string | null;
   scene_count?: number | null;
 }
 
-interface Profile extends PerformerSummary {
+interface IProfile extends IPerformerSummary {
   aliases?: string[] | null;
   details?: string | null;
   gender?: string | null;
@@ -28,7 +28,7 @@ export function PerformerResults({
   onOpen,
   portrait,
 }: {
-  items: PerformerSummary[];
+  items: IPerformerSummary[];
   onOpen: (id: string) => void;
   portrait: (id: string) => ReactNode;
 }) {
@@ -60,7 +60,7 @@ export function PerformerProfile({
   portrait,
   children,
 }: {
-  performer: Profile;
+  performer: IProfile;
   portrait: ReactNode;
   children?: ReactNode;
 }) {

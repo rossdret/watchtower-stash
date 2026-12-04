@@ -3,6 +3,8 @@ name: WatchTower Windows build
 on:
   push:
     branches: [watchtower/v0.31.0]
+  pull_request:
+    branches: [watchtower/v0.31.0]
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,10 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: make generate ui
+      - name: Verify performer scene publication and HTTP access
+        run: |
+          go test ./pkg/watchtowercredits
+          go test ./internal/api -run '(?i)watchtower'
       - name: Build the Windows engine
         run: |
           sudo apt-get update -qq
