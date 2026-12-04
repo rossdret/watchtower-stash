@@ -26,6 +26,66 @@ func EditorialIntent(ctx context.Context) string {
 }
 
 var ErrEditorialRecord = errors.New("invalid editorial record")
+var ErrEditorialPromotion = errors.New("editorial promotion precondition failed")
+
+// The ordinary publication and the conditional save share the same native
+// identity inputs. The writer holds SQLite's write transaction for the claim
+// check, metadata update and receipt, so a competing human Save wins intact.
+func checkPromotionIdentity(ctx context.Context, tx *sqlx.Tx, id int, claim string) error {
+	source, foreign, ok := strings.Cut(claim, ":")
+	if !ok || (source != "stashdb" && source != "theporndb") || foreign == "" || id <= 0 {
+		return ErrEditorialPromotion
+	}
+	const sql = nativeDiscoveryCandidates + ` SELECT
+		EXISTS(SELECT 1 FROM candidates WHERE performer_id=? AND claim=?) AND
+		NOT EXISTS(SELECT 1 FROM candidates WHERE performer_id<>? AND claim=?) AND
+		NOT EXISTS(SELECT 1 FROM candidates WHERE performer_id=? AND claim<>? AND substr(claim,1,?)=?)`
+	var valid bool
+	if err := tx.GetContext(ctx, &valid, sql, id, claim, id, claim, id, claim, len(source)+1, source+":"); err != nil {
+		return err
+	}
+	if !valid {
+		return ErrEditorialPromotion
+	}
+	return nil
+}
+
+func CheckEditorialPromotion(ctx context.Context, id int, claim string) error {
+	tx, err := getTx(ctx)
+	if err != nil {
+		return err
+	}
+	claimed, err := isEditoriallyProtected(ctx, tx, "performer", id)
+	if err != nil {
+		return err
+	}
+	if claimed || EditorialIntent(ctx) != "performer" {
+		return ErrEditorialPromotion
+	}
+	return checkPromotionIdentity(ctx, tx, id, claim)
+}
+
+func RecordEditorialPromotion(ctx context.Context, id int, claim string) error {
+	tx, err := getTx(ctx)
+	if err != nil {
+		return err
+	}
+	// Reject a patch that removed/changed the very identity being promoted.
+	if err = checkPromotionIdentity(ctx, tx, id, claim); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS wt_editorial_promotions(
+		performer_id INTEGER PRIMARY KEY REFERENCES performers(id) ON DELETE CASCADE,
+		claim TEXT NOT NULL,revision INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO wt_editorial_claims(kind,record_id) VALUES('performer',?) ON CONFLICT DO NOTHING", id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO wt_editorial_promotions(performer_id,claim,revision)
+		SELECT record_id,?,revision FROM wt_editorial_claims WHERE kind='performer' AND record_id=?`, claim, id)
+	return err
+}
 
 type EditorialRecord struct {
 	Kind string `json:"kind"`
@@ -180,8 +240,10 @@ func isEditoriallyProtected(ctx context.Context, tx *sqlx.Tx, kind string, id in
 }
 
 type EditorialStatus struct {
-	Protected bool  `json:"protected"`
-	Revision  int64 `json:"revision"`
+	Protected         bool   `json:"protected"`
+	Revision          int64  `json:"revision"`
+	PromotedFrom      string `json:"promoted_from,omitempty"`
+	PromotionRevision int64  `json:"promotion_revision,omitempty"`
 }
 
 // Only the GraphQL bulk read model includes this engine-owned fact. It is
@@ -258,6 +320,15 @@ func (db *Database) EditorialRecord(ctx context.Context, record EditorialRecord,
 		}
 		err = tx.GetContext(ctx, &status.Revision, "SELECT coalesce((SELECT revision FROM wt_editorial_claims WHERE kind=? AND record_id=?),0)", record.Kind, record.ID)
 		status.Protected = status.Revision > 0
+		if err == nil && status.Protected && record.Kind == "performer" {
+			var receipts bool
+			if err = tx.GetContext(ctx, &receipts, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='wt_editorial_promotions' AND type='table')"); err == nil && receipts {
+				err = tx.QueryRowxContext(ctx, "SELECT claim,revision FROM wt_editorial_promotions WHERE performer_id=?", record.ID).Scan(&status.PromotedFrom, &status.PromotionRevision)
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil
+				}
+			}
+		}
 		return err
 	}
 	var err error

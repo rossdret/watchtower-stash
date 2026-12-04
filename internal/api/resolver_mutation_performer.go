@@ -13,6 +13,7 @@ import (
 	"github.com/stashapp/stash/pkg/plugin/hook"
 	"github.com/stashapp/stash/pkg/sliceutil"
 	"github.com/stashapp/stash/pkg/sliceutil/stringslice"
+	"github.com/stashapp/stash/pkg/sqlite"
 	"github.com/stashapp/stash/pkg/utils"
 )
 
@@ -382,6 +383,12 @@ func (r *mutationResolver) PerformerUpdate(ctx context.Context, input models.Per
 	if err := r.withTxn(ctx, func(ctx context.Context) error {
 		qb := r.repository.Performer
 
+		claim, promoting := ctx.Value(editorialPromotionKey{}).(string)
+		if promoting {
+			if err := sqlite.CheckEditorialPromotion(ctx, performerID, claim); err != nil {
+				return err
+			}
+		}
 		if legacyURLs.AnySet() {
 			if err := r.handleLegacyURLs(ctx, performerID, legacyURLs, updatedPerformer); err != nil {
 				return err
@@ -425,6 +432,9 @@ func (r *mutationResolver) PerformerUpdate(ctx context.Context, input models.Per
 			}
 		}
 
+		if promoting {
+			return sqlite.RecordEditorialPromotion(ctx, performerID, claim)
+		}
 		return nil
 	}); err != nil {
 		return nil, err

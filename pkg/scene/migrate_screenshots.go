@@ -37,17 +37,32 @@ func (m *ScreenshotMigrator) MigrateScreenshots(ctx context.Context, screenshotP
 		return fmt.Errorf("finding scenes for screenshot: %w", err)
 	}
 
+	retainFile := false
 	for _, scene := range s {
 		// migrate each scene in its own transaction
 		if err := txn.WithTxn(ctx, m.TxnManager, func(ctx context.Context) error {
-			return m.migrateSceneScreenshot(ctx, scene, screenshotPath)
+			if err := m.migrateSceneScreenshot(ctx, scene, screenshotPath); err != nil {
+				return err
+			}
+			if m.Options.DeleteFiles {
+				// A protected scene without a blob still serves this legacy file.
+				// Its UpdateCover can complete without accepting the replacement.
+				hasCover, err := m.SceneUpdater.HasCover(ctx, scene.ID)
+				if err != nil {
+					return err
+				}
+				if !hasCover {
+					retainFile = true
+				}
+			}
+			return nil
 		}); err != nil {
 			return fmt.Errorf("migrating screenshot for scene %s: %w", scene.DisplayName(), err)
 		}
 	}
 
 	// if deleteFiles is true, delete the file
-	if m.Options.DeleteFiles {
+	if m.Options.DeleteFiles && !retainFile {
 		if err := os.Remove(screenshotPath); err != nil {
 			// log and continue
 			logger.Errorf("Error deleting screenshot file %s: %v", screenshotPath, err)

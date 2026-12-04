@@ -220,6 +220,18 @@ func Initialize() (*Server, error) {
 	pluginCache.RegisterGQLHandler(gqlHandler)
 
 	r.HandleFunc(gqlEndpoint, gqlHandlerFunc)
+	r.Post("/watchtower/editorial-promotion", func(w http.ResponseWriter, r *http.Request) {
+		claim := r.Header.Get("X-WatchTower-Editorial-If-Unclaimed")
+		if !watchtowerAPIKeyMatches(r, cfg.GetAPIKey()) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if claim == "" || len(claim) > 125 || r.Header.Get("X-WatchTower-Editorial-Intent") != "manual" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		gqlHandlerFunc(w, r.WithContext(context.WithValue(r.Context(), editorialPromotionKey{}, claim)))
+	})
 	r.HandleFunc(playgroundEndpoint, func(w http.ResponseWriter, r *http.Request) {
 		setPageSecurityHeaders(w, r, pluginCache.ListPlugins())
 		endpoint := getProxyPrefix(r) + gqlEndpoint

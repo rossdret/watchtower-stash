@@ -12,11 +12,15 @@ import (
 )
 
 type editorialRequestKey struct{}
+type editorialPromotionKey struct{}
 
 func watchtowerEditorialField(ctx context.Context, next graphql.Resolver) (any, error) {
 	if requested, _ := ctx.Value(editorialRequestKey{}).(bool); requested {
 		field := graphql.GetFieldContext(ctx)
 		if field != nil && field.Object == "Mutation" {
+			if _, promoting := ctx.Value(editorialPromotionKey{}).(string); promoting && field.Field.Name != "performerUpdate" {
+				return nil, sqlite.ErrEditorialPromotion
+			}
 			if kind := editorialMutation(field.Field.Name); kind != "" {
 				ctx = sqlite.WithEditorialIntent(ctx, kind)
 			}
@@ -50,6 +54,7 @@ func watchtowerEditorialLock(apiKey func() string, db *sqlite.Database) http.Han
 			return
 		}
 		w.Header().Set("X-WatchTower-Editorial-Lock", "1")
+		w.Header().Set("X-WatchTower-Editorial-Promotion", "1")
 		if r.URL.RawQuery != "" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return

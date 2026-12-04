@@ -103,10 +103,6 @@ func (d discoveryConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, err
 	}
 	conn := raw.(*CustomSQLiteConn)
-	if err = conn.RegisterFunc("wt_performer_claim", watchtowercredits.NativeDiscoveryClaim, true); err != nil {
-		conn.Close()
-		return nil, err
-	}
 	if _, err = conn.Exec("ATTACH DATABASE ? AS wt", []driver.Value{d.sidecar}); err == nil {
 		_, err = conn.Exec(discoveryViews, nil)
 	}
@@ -174,14 +170,8 @@ func prepareDiscoverySnapshot(ctx context.Context, tx *sqlx.Tx, scope string) er
 	// Never run a resolver before query_only is restored. Both real files
 	// remain independently protected by their read-only SQLite URI.
 	if version != priorVersion {
-		const claims = `DELETE FROM wt_native_claims;
-			WITH candidates(performer_id,claim) AS MATERIALIZED (
-				SELECT performer_id,wt_performer_claim(endpoint,coalesce(stash_id,''))
-				  FROM main.performer_stash_ids
-				 WHERE rtrim(lower(endpoint),'/') IN ('https://stashdb.org/graphql','https://theporndb.net/graphql')
-				UNION ALL SELECT performer_id,wt_performer_claim('',url)
-				  FROM main.performer_urls WHERE instr(lower(url),'stashdb.org/performers/')>0 OR instr(lower(url),'theporndb.net/performers/')>0
-			) INSERT OR IGNORE INTO wt_native_claims SELECT performer_id,claim FROM candidates WHERE claim<>'';`
+		const claims = "DELETE FROM wt_native_claims;" + nativeDiscoveryCandidates +
+			" INSERT OR IGNORE INTO wt_native_claims SELECT performer_id,claim FROM candidates WHERE claim<>''"
 		if _, err := tx.ExecContext(ctx, claims); err != nil {
 			return err
 		}
@@ -196,6 +186,13 @@ func prepareDiscoverySnapshot(ctx context.Context, tx *sqlx.Tx, scope string) er
 	_, err := tx.ExecContext(ctx, visible)
 	return err
 }
+
+const nativeDiscoveryCandidates = `WITH candidates(performer_id,claim) AS MATERIALIZED (
+	SELECT performer_id,wt_performer_claim(endpoint,coalesce(stash_id,'')) FROM main.performer_stash_ids
+	WHERE rtrim(lower(endpoint),'/') IN ('https://stashdb.org/graphql','https://theporndb.net/graphql')
+	UNION ALL SELECT performer_id,wt_performer_claim('',url) FROM main.performer_urls
+	WHERE instr(lower(url),'stashdb.org/performers/')>0 OR instr(lower(url),'theporndb.net/performers/')>0
+)`
 
 func discoveryCanonicalID(ctx context.Context, id int) (int, error) {
 	active, _ := ctx.Value(discoveryKey{}).(bool)

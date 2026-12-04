@@ -10,6 +10,69 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWatchTowerEditorialPromotionRequiresUniqueUnclaimedIdentity(t *testing.T) {
+	db := NewDatabase()
+	require.NoError(t, db.Open(filepath.Join(t.TempDir(), "promotion.sqlite")))
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	manual := WithEditorialIntent(ctx, "performer")
+	const sourceID = "9ee43a6f-0476-4136-a64b-bd4046bb6342"
+	const claim = "stashdb:" + sourceID
+	write := func(query string, args ...any) {
+		t.Helper()
+		_, err := db.writeDB.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	write("INSERT INTO performers(id,name,created_at,updated_at) VALUES(1,'Native',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),(2,'Other',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+	addURL := func(id int, pos int, suffix string) {
+		write("INSERT INTO performer_urls(performer_id,position,url) VALUES(?,?,?)", id, pos, "https://stashdb.org/performers/"+suffix)
+	}
+	apply := func(query string) error {
+		return txn.WithTxn(manual, db, func(cx context.Context) error {
+			if err := CheckEditorialPromotion(cx, 1, claim); err != nil {
+				return err
+			}
+			tx, err := getTx(cx)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(cx, query); err != nil {
+				return err
+			}
+			return RecordEditorialPromotion(cx, 1, claim)
+		})
+	}
+	const rename = "UPDATE performers SET name='Curated' WHERE id=1"
+	require.ErrorIs(t, apply(rename), ErrEditorialPromotion)
+	addURL(1, 0, sourceID)
+	addURL(2, 0, sourceID)
+	require.ErrorIs(t, apply(rename), ErrEditorialPromotion)
+	write("DELETE FROM performer_urls WHERE performer_id=2")
+	addURL(1, 1, "1ee43a6f-0476-4136-a64b-bd4046bb6342")
+	require.ErrorIs(t, apply(rename), ErrEditorialPromotion)
+	write("DELETE FROM performer_urls WHERE position=1")
+	require.ErrorIs(t, apply("DELETE FROM performer_urls WHERE performer_id=1"), ErrEditorialPromotion)
+	require.NoError(t, apply(rename))
+	status, err := db.EditorialRecord(ctx, EditorialRecord{"performer", 1}, false)
+	require.NoError(t, err)
+	require.Positive(t, status.Revision)
+	require.Equal(t, status.Revision, status.PromotionRevision)
+	require.Equal(t, claim, status.PromotedFrom)
+	require.ErrorIs(t, apply(rename), ErrEditorialPromotion)
+	require.NoError(t, txn.WithTxn(manual, db, func(cx context.Context) error {
+		tx, err := getTx(cx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(cx, "UPDATE performers SET name='Human' WHERE id=1")
+		return err
+	}))
+	later, err := db.EditorialRecord(ctx, EditorialRecord{"performer", 1}, false)
+	require.NoError(t, err)
+	require.Greater(t, later.Revision, status.PromotionRevision)
+	require.Equal(t, status.PromotionRevision, later.PromotionRevision)
+}
+
 func TestWatchTowerEditorialMetadataSurvivesWritesAndReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sample.sqlite")
 	db := NewDatabase()
